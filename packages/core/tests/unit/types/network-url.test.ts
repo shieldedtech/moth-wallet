@@ -1,9 +1,18 @@
 // URL scheme allow-list for network endpoints (CWE-918).
 //
-// Node, indexer and proof-server URLs are operator input: they arrive from CLI
-// flags, MOTH_* environment variables, persisted config and extension settings.
-// The wallet then fetches them. Without a scheme check, `file:///etc/passwd` or
-// a `data:` URI is a request the wallet makes on someone else's behalf.
+// Node, indexer and proof-server URLs are operator input, and the wallet
+// fetches them. Without a scheme check, `file:///etc/passwd` or a `data:` URI
+// is a request the wallet makes on someone else's behalf.
+//
+// SCOPE — this suite tests the allow-list, not its adoption. Two surfaces call
+// it: `cli/src/base-command.ts` (getNetworkConfig, so CLI flags, MOTH_* vars
+// and persisted config are covered) and `extension/lib/background/handlers.ts`
+// (the custom-endpoint save path). Two are not, and a green run here says
+// nothing about them:
+//
+//   - the TUI applies operator overrides in `useNetwork.ts` unvalidated;
+//   - `extension/lib/background/settings.ts` re-reads persisted endpoints with
+//     a `typeof === 'string'` check and does not re-check the scheme.
 //
 // The two rejection paths must stay distinguishable — a disallowed scheme is a
 // configuration mistake the operator can fix, a malformed URL is a typo — so

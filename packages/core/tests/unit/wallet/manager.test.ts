@@ -343,6 +343,14 @@ describe('WalletManager local network', () => {
 // decryption error instead. Asserting the exact message is asserting that the
 // crafted keystore stopped at the boundary.
 //
+// GAP — the guards check lengths, so they only see fields that exist. A
+// keystore with `salt` absent or null fails earlier and worse: readKeystore
+// does `new Uint8Array(Object.values(keystore.salt))` before any guard runs,
+// which throws `TypeError: Cannot convert undefined or null to object`. That
+// is precisely the opaque failure these guards exist to prevent, and a
+// truncated write produces it. Covering it needs a guard that does not exist
+// yet, so it is recorded here rather than asserted.
+//
 // None of these forge a decryptable keystore, so none pays for a scrypt
 // derivation — a guard that fires cannot have reached the KDF.
 describe('WalletManager corrupted-keystore guards', () => {
@@ -435,9 +443,15 @@ describe('WalletManager corrupted-keystore guards', () => {
     // The message reaches the CLI and the extension UI. It must not echo
     // keystore bytes, lengths or offsets back to the caller (CWE-209).
     const manager = await managerWith({ ...wellFormed(), salt: new Uint8Array(31) });
-    const err = await manager.unlock('dave', 'any passphrase').catch((e: unknown) => e as Error);
+    // Two-arm `then` rather than `.catch(e => e as Error)`: the catch form
+    // widens the result to `UnlockedWallet | Error`, so reading `.message` off
+    // it stops compiling the moment tests enter a tsconfig.
+    const err = await manager.unlock('dave', 'any passphrase').then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
 
     expect(err).toBeInstanceOf(Error);
-    expect(err.message).toBe('Corrupted keystore: invalid salt length');
+    expect(err?.message).toBe('Corrupted keystore: invalid salt length');
   });
 });
