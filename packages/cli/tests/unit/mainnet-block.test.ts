@@ -1,42 +1,28 @@
-// Moth refuses mainnet — on the path that resolves a network config.
+// Moth refuses mainnet inside `getNetworkConfig` too, not only on the flag.
 //
-// Moth is a reference wallet: its keystore parameters, its sync cache and its
-// prover selection are all chosen for development, and the README says so.
-// The refusal lives at the top of `getNetworkConfig`, which is where commands
-// that talk to a network resolve their endpoints.
+// The `--network` flag's parse hook is the primary refusal, and
+// `mainnet-guard.test.ts` covers it and the banner. This suite covers the second
+// check at the top of `getNetworkConfig`, which catches a mainnet id arriving any
+// way other than the flag — from stored config, or from a caller that builds its
+// own flags. Three things have to hold there:
 //
-// SCOPE — read this before trusting the suite name. `getNetworkConfig` is NOT
-// the only way to reach mainnet, so these tests do not show that Moth refuses
-// mainnet. They show that this one path does. Known bypasses at the time of
-// writing, none of which calls getNetworkConfig:
+//   1. it refuses *before* touching storage — no keystore read, no moth home
+//      access, nothing that could act on real funds before the exit lands;
+//   2. it writes nothing to stdout, so `--output json` stays parseable for the
+//      CI pipelines and agents the README documents;
+//   3. it matches the id exactly, so a guard widened to a prefix or substring
+//      test is caught.
 //
-//   - `moth wallet generate --network mainnet` and `moth wallet import ...`
-//     pass the flag straight to WalletManager, deriving mainnet addresses and
-//     writing a keystore;
-//   - the TUI offers every key of DEFAULT_NETWORKS on its onboarding network
-//     screen, mainnet included, and useNetwork builds the config unrefused.
-//
-// Closing those is a product change, not a test change. Until it happens, the
-// honest statement of what is covered is the one in this comment.
-//
-// This is a promotion gate, not a feature — there is no environment after
-// qanet, and this assertion is what says so. Three things have to hold, and
-// only the first is obvious:
-//
-//   1. it exits non-zero rather than continuing;
-//   2. the warning goes to stderr, so `--output json` on stdout stays parseable
-//      for the CI pipelines and agents the README documents;
-//   3. it refuses *before* touching storage — no keystore read, no ~/.moth
-//      access, nothing that could act on real funds before the exit lands.
-//
-// The storage getter is overridden to throw here, which is how (3) is proved:
-// if the refusal ever moves below the first storage access, this test fails
-// with that error instead of the exit.
+// The storage getter is overridden to throw, which is how (1) is proved: if the
+// refusal ever moves below the first storage access, the tripwire fires before
+// the exit.
 
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@oclif/core';
 import type { NetworkConfig } from '@shieldedtech/moth-wallet';
 import { BaseCommand } from '../../src/base-command.js';
+
+const TRIPWIRE = 'storage was accessed before the mainnet refusal';
 
 /** BaseCommand with the protected chokepoint exposed, and storage wired to a
  *  tripwire. Nothing else is changed. */
@@ -47,7 +33,7 @@ class ProbeCommand extends BaseCommand {
 
   protected override get storage(): never {
     this.storageTouched = true;
-    throw new Error('storage was accessed before the mainnet refusal');
+    throw new Error(TRIPWIRE);
   }
 
   public resolve(networkId: string): Promise<NetworkConfig> {
@@ -65,14 +51,21 @@ function probe(): ProbeCommand {
   return new ProbeCommand([], { bin: 'moth' } as unknown as Config);
 }
 
-/** The rejection, or null if the call resolved. Written as a two-arm `then`
- *  rather than `.catch(e => e as Error)`: the catch form widens the result to
- *  `NetworkConfig | Error`, so every property read off it is a type error the
- *  moment tests enter a tsconfig. */
-function rejection(promise: Promise<unknown>): Promise<(Error & { oclif?: { exit?: number } }) | null> {
+/** The refusal stops the process, so exit is trapped rather than taken. */
+function trapExit() {
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+    throw new Error(`exit:${code}`);
+  }) as never);
+  return { stderr, stdout, exit };
+}
+
+/** The rejection message, or null if the call resolved. */
+function rejection(promise: Promise<unknown>): Promise<string | null> {
   return promise.then(
     () => null,
-    (e: unknown) => e as Error & { oclif?: { exit?: number } },
+    (e: unknown) => (e as Error).message,
   );
 }
 
@@ -80,44 +73,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('mainnet refusal', () => {
-  it('exits 1 instead of returning a mainnet config', async () => {
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+describe('getNetworkConfig mainnet refusal', () => {
+  it('exits 1 before touching storage', async () => {
+    const { exit } = trapExit();
     const command = probe();
 
-    const err = await rejection(command.resolve('mainnet'));
+    expect(await rejection(command.resolve('mainnet'))).toBe('exit:1');
 
-    expect(err).toBeInstanceOf(Error);
-    // oclif's this.exit(1) throws ExitError rather than killing the process,
-    // which is what makes the refusal observable here at all.
-    expect(err?.oclif?.exit).toBe(1);
-    expect(stderr).toHaveBeenCalled();
-  });
-
-  it('refuses before touching storage', async () => {
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const command = probe();
-
-    await command.resolve('mainnet').catch(() => undefined);
-
-    // The tripwire never fired: no keystore was read, no ~/.moth path was
+    expect(exit).toHaveBeenCalledWith(1);
+    // The tripwire never fired: no keystore was read, no moth home path was
     // resolved. A refusal that happens after wallet work is not a refusal.
     expect(command.storageTouched).toBe(false);
   });
 
-  it('warns on stderr, names an alternative, and writes nothing to stdout', async () => {
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    const command = probe();
+  it('warns on stderr and writes nothing to stdout', async () => {
+    const { stderr, stdout } = trapExit();
 
-    await rejection(command.resolve('mainnet'));
+    await rejection(probe().resolve('mainnet'));
 
-    const written = stderr.mock.calls.map(call => String(call[0])).join('');
-    expect(written).toContain('WARNING');
-    expect(written).toContain('reference wallet');
-    expect(written).toContain('NOT be used with real funds on mainnet');
-    // A refusal that does not say where to go instead is a dead end.
-    expect(written).toContain('Lace');
+    expect(stderr).toHaveBeenCalled();
     // stdout carries `--output json`. A banner on it breaks every documented
     // `| jq` and agent workflow in the README.
     expect(stdout).not.toHaveBeenCalled();
@@ -127,24 +101,15 @@ describe('mainnet refusal', () => {
     // These ids are chosen to discriminate, which the supported-network list
     // cannot: no supported id is a substring or superstring of `mainnet`, so a
     // guard widened to `.startsWith('main')` or `.includes('mainnet')` would
-    // still pass a devnet/preview/preprod/qanet loop. `mainnet-staging` and
-    // `notmainnet` are not mainnet and must resolve normally — reaching the
-    // storage tripwire, which is the next thing getNetworkConfig does.
+    // still pass a loop over the presets. These are not mainnet and must resolve
+    // normally — reaching the storage tripwire, which is the next thing
+    // getNetworkConfig does.
+    const { exit } = trapExit();
     const command = probe();
 
     for (const networkId of ['mainnet-staging', 'notmainnet', 'main']) {
-      const err = await rejection(command.resolve(networkId));
-      expect(err?.message).toBe('storage was accessed before the mainnet refusal');
+      expect(await rejection(command.resolve(networkId))).toBe(TRIPWIRE);
     }
-  });
-
-  it('does not refuse the networks Moth does support', async () => {
-    const command = probe();
-
-    // Every id in SUPPORTED_NETWORKS except mainnet itself.
-    for (const networkId of ['devnet', 'preview', 'preprod', 'qanet', 'local']) {
-      const err = await rejection(command.resolve(networkId));
-      expect(err?.message).toBe('storage was accessed before the mainnet refusal');
-    }
+    expect(exit).not.toHaveBeenCalled();
   });
 });

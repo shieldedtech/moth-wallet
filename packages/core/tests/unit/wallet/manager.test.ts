@@ -343,13 +343,14 @@ describe('WalletManager local network', () => {
 // decryption error instead. Asserting the exact message is asserting that the
 // crafted keystore stopped at the boundary.
 //
-// GAP — the guards check lengths, so they only see fields that exist. A
-// keystore with `salt` absent or null fails earlier and worse: readKeystore
-// does `new Uint8Array(Object.values(keystore.salt))` before any guard runs,
-// which throws `TypeError: Cannot convert undefined or null to object`. That
-// is precisely the opaque failure these guards exist to prevent, and a
-// truncated write produces it. Covering it needs a guard that does not exist
-// yet, so it is recorded here rather than asserted.
+// The guards check lengths, so they only see fields that exist. A keystore with
+// a field absent or null fails earlier and worse: readKeystore does
+// `new Uint8Array(Object.values(keystore.salt))` before any guard runs, which
+// throws `TypeError: Cannot convert undefined or null to object`. That is the
+// opaque failure these guards exist to prevent, and a truncated write produces
+// it. The absent-field tests at the end of this describe are `it.fails`: they
+// state the expected behaviour and pass while the defect stands, so the day a
+// guard lands they fail and must be turned into plain `it`.
 //
 // None of these forge a decryptable keystore, so none pays for a scrypt
 // derivation — a guard that fires cannot have reached the KDF.
@@ -454,4 +455,25 @@ describe('WalletManager corrupted-keystore guards', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err?.message).toBe('Corrupted keystore: invalid salt length');
   });
+
+  // EXPECTED RED: an absent or null field is not guarded and surfaces as a bare
+  // TypeError from readKeystore. One test per field and entry point, so a guard
+  // that covers only some of them flips only those tests.
+  const entryPoints = {
+    unlock: (m: WalletManager) => m.unlock('dave', 'any passphrase'),
+    exportSeedHex: (m: WalletManager) => m.exportSeedHex('dave', 'any passphrase'),
+    exportPhrase: (m: WalletManager) => m.exportPhrase('dave', 'any passphrase'),
+  };
+  for (const field of ['salt', 'nonce', 'tag', 'ciphertext'] as const) {
+    for (const [entry, call] of Object.entries(entryPoints)) {
+      it.fails(`${entry} rejects a keystore whose ${field} is absent as corrupted`, async () => {
+        const { [field]: _dropped, ...rest } = wellFormed();
+        await expect(call(await managerWith(rest))).rejects.toThrow(/^Corrupted keystore/);
+      });
+    }
+    it.fails(`unlock rejects a keystore whose ${field} is null as corrupted`, async () => {
+      const manager = await managerWith({ ...wellFormed(), [field]: null });
+      await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(/^Corrupted keystore/);
+    });
+  }
 });
