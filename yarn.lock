@@ -1159,6 +1159,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@input-output-hk/veritee-attestation-verifier@npm:^0.5.0":
+  version: 0.5.0
+  resolution: "@input-output-hk/veritee-attestation-verifier@npm:0.5.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40input-output-hk%2Fveritee-attestation-verifier%2F0.5.0%2Fe72111c8e4b4c4f1b08b72d0d98657e3f12e5d96"
+  dependencies:
+    "@midnight-ntwrk/compact-runtime": "npm:^0.15.0"
+    asn1js: "npm:^3.0.10"
+    pkijs: "npm:^3.4.0"
+  checksum: 10c0/fe9d233e0cfe5547e94abd3f1fd1926e3b119ab690a01607aec2179bb985f97625c367935856616f56e64196db524f95cfeff21f368e1d5ecf2312853862b3a7
+  languageName: node
+  linkType: hard
+
 "@isaacs/fs-minipass@npm:^4.0.0":
   version: 4.0.1
   resolution: "@isaacs/fs-minipass@npm:4.0.1"
@@ -1437,6 +1448,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@midnight-ntwrk/compact-runtime@npm:^0.15.0":
+  version: 0.15.0
+  resolution: "@midnight-ntwrk/compact-runtime@npm:0.15.0"
+  dependencies:
+    "@midnight-ntwrk/onchain-runtime-v3": "npm:^3.0.0"
+    "@types/object-inspect": "npm:^1.8.1"
+    object-inspect: "npm:^1.12.3"
+  checksum: 10c0/58217c4f1b09bd58e462cce7a7eb1cd402b48b7c8a57c51918d4a59333a2179d12f521d4dc94d155891a1a97bc93024247c0a9b0d6cee7e303087a8cba7cabfd
+  languageName: node
+  linkType: hard
+
 "@midnight-ntwrk/midnight-js-contracts@npm:5.0.1":
   version: 5.0.1
   resolution: "@midnight-ntwrk/midnight-js-contracts@npm:5.0.1"
@@ -1560,6 +1582,13 @@ __metadata:
     "@midnight-ntwrk/midnight-js-types": "npm:5.0.1"
     "@midnight-ntwrk/midnight-js-utils": "npm:5.0.1"
   checksum: 10c0/9fda4c62eae0b4cf538f77a7f3ffd75cba6d55fef68b02bfb7e43cc7bcba715a8e967bcf6b42012052fe255f789ec17e23206aec0f8b083d5613c4bbbefda74b
+  languageName: node
+  linkType: hard
+
+"@midnight-ntwrk/onchain-runtime-v3@npm:3.0.0, @midnight-ntwrk/onchain-runtime-v3@npm:^3.0.0":
+  version: 3.0.0
+  resolution: "@midnight-ntwrk/onchain-runtime-v3@npm:3.0.0"
+  checksum: 10c0/74e42e97eba6f2d1c03b32a9dc75dcc87be83850275d60dcbf17c673cfebf63927fc37160365874089ae2356e65a215e75d1cd049c6e31e7320117471a90ec33
   languageName: node
   linkType: hard
 
@@ -4330,7 +4359,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"asn1js@npm:^3.0.6":
+"asn1js@npm:^3.0.10, asn1js@npm:^3.0.6":
   version: 3.1.0
   resolution: "asn1js@npm:3.1.0"
   dependencies:
