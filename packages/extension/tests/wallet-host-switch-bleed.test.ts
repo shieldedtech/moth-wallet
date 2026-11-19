@@ -322,6 +322,20 @@ describe('one engine per wallet across an endpoint change', () => {
     expect(nights()).toEqual(['209']);
   });
 
+  it('relays a submission verdict only from the engine that replaced the old one', async () => {
+    engines();
+
+    await host.syncEnsure(SEED, 'Seed 1', OLD);
+    await host.syncEnsure(SEED, 'Seed 1', NEW, { authoritative: true });
+    const [oldVerdict, freshVerdict] = startWalletSync.mock.calls.map((call) => call[6].onSubmissionVerdict);
+
+    // Both engines share the wallet's key, so only identity tells them apart.
+    oldVerdict('a'.repeat(64));
+    freshVerdict('b'.repeat(64));
+
+    expect(emitted.filter((e) => e.event === 'os/eventActivityChanged').map((e) => e.data)).toEqual(['b'.repeat(64)]);
+  });
+
   it('lets a dApp op reuse the running engine whatever endpoints it resolved', async () => {
     const { fresh } = engines();
 

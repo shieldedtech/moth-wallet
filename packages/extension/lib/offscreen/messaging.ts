@@ -499,6 +499,9 @@ export interface OffscreenProtocol {
   'os/eventRelayState'(state: RelayState): void;
   /** A proof-pool diagnostic line: job start, key lookups, finish, timeout. */
   'os/eventProofLog'(line: string): void;
+  /** History recorded a submitted transaction as pending or rejected, so the
+   *  activity feed is worth re-reading. Carries the transaction's hash. */
+  'os/eventActivityChanged'(hash: string): void;
 }
 
 export const { sendMessage: offscreenSend, onMessage: offscreenOn } =
