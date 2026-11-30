@@ -1,7 +1,10 @@
 import XCTest
 
-/// Walks every path that handles the recovery phrase. scripts/ui-test.sh then searches the system
-/// log and the app's files for the phrase and its seed, and fails the run if either holds them.
+/// Walks the paths that handle the recovery phrase in an unfunded wallet: create and back up, a
+/// request that reaches the prover, showing the phrase again, a rejected and a successful import,
+/// and a relaunch. Receive → Cardano, which derives from the phrase in the engine, is not walked.
+/// scripts/ui-test.sh then searches the system log and the app's files for the phrase and its
+/// seed, and fails the run if either holds them.
 ///
 /// The phrase is written to $MOTH_CONTROL/phrase for that scan; the script deletes it afterwards.
 /// XCTest echoes the first words it types into the test output, so the wallet is one created for
@@ -79,7 +82,8 @@ final class RecoveryPhraseLeakTests: XCTestCase {
         reveal(app.buttons["Import a recovery phrase"], in: app).tap()
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10), "import sheet")
-        XCTAssertEqual(editor.value as? String ?? "", "", "the import sheet starts empty")
+        // Not XCTAssertEqual: on failure that prints the editor's text, the phrase, into the CI log.
+        XCTAssertTrue((editor.value as? String ?? "").isEmpty, "the import sheet starts empty")
         editor.tap()
         editor.typeText(phrase)
         app.navigationBars["Restore"].buttons["Restore"].tap()

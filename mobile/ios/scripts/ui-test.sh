@@ -27,8 +27,9 @@ case " $CLASSES " in *" IsolationTests "*)
   [ -z "$other" ] || { echo "error: port 6300 is in use by: $(echo $other); stop it before the isolation tests" >&2; exit 1; } ;;
 esac
 
-# The leak check is only as good as the scan, so test the scan before relying on it.
-case " $CLASSES " in *" RecoveryPhraseLeakTests "*) python3 -I scripts/test_phrase_scan.py ;; esac
+# The leak check is only as good as the scan, so test the scan before relying on it. It takes
+# seconds, so it runs in every suite, including the smoke suite pull requests get.
+python3 -I scripts/test_phrase_scan.py
 
 SIM=$(xcrun simctl list devices available -j | python3 -I -c "
 import json, sys

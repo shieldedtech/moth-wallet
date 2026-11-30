@@ -9,28 +9,24 @@ any other error. A scan that looked at nothing must not pass.
 Rather than list every way the words or seed could be stored, each file is normalised and the
 normalised forms are searched:
 - the phrase: 3 or more consecutive words in order, with any short run of non-letters between them
-  (spaces, JSON quotes and commas, indents), as UTF-8 or UTF-16 text, in any case;
+  (spaces, JSON quotes and commas, indents), in any case;
 - the seed: any 16 bytes of it in a row, as raw bytes or hex (with or without separators), or any 12
   of its byte values in a row among the file's numbers, consecutive (a JSON or Swift array) or every
   other number (an index-keyed object such as JSON.stringify of a Uint8Array gives);
 - base64: every run that looks like base64, including runs wrapped across lines, is decoded at each
   alignment and in both alphabets, and what it decodes to is searched again in all of the above
-  ways, so base64 of a JSON word list, of UTF-16 text or of the seed is found.
-Compressed and encrypted data are not looked into.
+  ways, so base64 of a JSON word list, of UTF-16 text or of the seed is found;
+- UTF-16: the even and the odd bytes of each file are searched again in all of the above ways, which
+  turns UTF-16 text of either byte order (WebKit's localStorage values, for one) into plain text.
+Compressed and encrypted data, and files that are not regular files, are not looked into. A file that
+cannot be read is a scan error.
+
 """
-import base64, hashlib, os, re, sys
+import base64, hashlib, os, re, stat, sys
 
 WINDOW = 16  # seed bytes in a row that count as a leak, as bytes or hex
 NUMBERS = 12  # seed byte values in a row that count as a leak, among a file's numbers
 DEPTH = 2  # how many layers of base64 to decode
-
-
-def utf16(words, separator):
-    """`words` joined by `separator`, for UTF-16 little- and big-endian text."""
-    return [
-        separator.join(re.escape(w.encode('utf-16-le')) for w in words),
-        separator.join(re.escape(w.encode('utf-16-be')) for w in words),
-    ]
 
 
 class Scanner:
@@ -41,12 +37,10 @@ class Scanner:
         windows = [seed[i:i + WINDOW] for i in range(len(seed) - WINDOW + 1)]
 
         sep = rb'[^a-z]{1,64}'
-        sep16 = rb'(?:[^a-z]\x00|\x00[^a-z]){1,64}'
         triples = [words[i:i + 3] for i in range(len(words) - 2)]
         # Matched against the data lowercased, so text in any case is found.
         self.text = {
             '3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples)),
-            '3 consecutive words as UTF-16': re.compile(b'|'.join(p for t in triples for p in utf16(t, sep16))),
             'seed hex': re.compile(b'|'.join(w.hex().encode() for w in windows)),
         }
         # Matched against the data as it is.
@@ -54,9 +48,12 @@ class Scanner:
         self.runs = {tuple(seed[i:i + NUMBERS]) for i in range(len(seed) - NUMBERS + 1)}
         self.firsts = {r[0] for r in self.runs}
 
-    def kinds(self, data, depth=0):
+    def kinds(self, data, depth=0, narrowed=False):
         """The kinds of match in `data`, as a set of names."""
         found = set()
+        if not narrowed:
+            for half in (data[0::2], data[1::2]):
+                found |= {f'{name} as UTF-16' for name in self.kinds(half, depth, narrowed=True)}
         lower = data.lower()
         found |= {name for name, pattern in self.text.items() if pattern.search(lower)}
         found |= {name for name, pattern in self.exact.items() if pattern.search(data)}
@@ -67,7 +64,7 @@ class Scanner:
             found.add('seed as numbers')
         if depth < DEPTH:
             for decoded in base64_decodings(data):
-                found |= {f'{name} in base64' for name in self.kinds(decoded, depth + 1)}
+                found |= {f'{name} in base64' for name in self.kinds(decoded, depth + 1, narrowed)}
         return found
 
     def in_numbers(self, data):
@@ -100,14 +97,17 @@ def main():
     phrase_file, *roots = sys.argv[1:]
     scanner = Scanner(open(phrase_file).read().split())
 
-    hits, scanned, empty = [], 0, []
+    hits, scanned, empty, unread = [], 0, [], []
     for root in roots:
         paths = [root] if os.path.isfile(root) else [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
         count = 0
         for path in paths:
             try:
+                if not stat.S_ISREG(os.stat(path).st_mode):
+                    continue  # a FIFO or socket holds no stored data, and reading one can block
                 data = open(path, 'rb').read()
             except OSError:
+                unread.append(path)
                 continue
             count += 1
             hits += [(name, path) for name in sorted(scanner.kinds(data))]
@@ -119,7 +119,9 @@ def main():
         print(f'phrase scan: {name} in {path}')
     for root in empty:
         print(f'phrase scan: error: nothing readable under {root!r}', file=sys.stderr)
-    return 1 if hits else 2 if empty else 0
+    for path in unread:
+        print(f'phrase scan: error: could not read {path}', file=sys.stderr)
+    return 1 if hits else 2 if empty or unread else 0
 
 
 if __name__ == '__main__':

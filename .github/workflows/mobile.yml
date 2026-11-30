@@ -36,9 +36,11 @@ on:
 permissions:
   contents: read
 
-# A newer run replaces an older one on the same branch, except on main: a full run there takes over
-# an hour, longer than the gap between many pushes, and cancelling would leave main untested. The
-# nightly run has its own group, so it neither cancels nor waits for a push run.
+# A newer run replaces an older one on the same branch, except that a run already going on main is
+# left to finish: a full run there takes over an hour, longer than the gap between many pushes, so
+# cancelling it would leave main untested. GitHub still keeps only the newest waiting run per group,
+# so of the pushes made meanwhile only the last is tested. The nightly run has its own group, so it
+# neither cancels nor waits for a push run.
 concurrency:
   group: mobile-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
