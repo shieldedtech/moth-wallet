@@ -1,8 +1,8 @@
 import XCTest
 
 /// Walks the paths that handle the recovery phrase in an unfunded wallet: create and back up, a
-/// request that reaches the prover, showing the phrase again, a rejected and a successful import,
-/// and a relaunch. Receive → Cardano, which derives from the phrase in the engine, is not walked.
+/// request that reaches the prover, deriving the Cardano address, showing the phrase again, a
+/// rejected and a successful import, and a relaunch. Paths that need funds are not walked.
 /// scripts/ui-test.sh then searches the system log and the app's files for the phrase and its
 /// seed, and fails the run if either holds them.
 ///
@@ -42,6 +42,13 @@ final class RecoveryPhraseLeakTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["This account has no NIGHT to register."].waitForExistence(timeout: 60), "prover answered")
         app.alerts.buttons["OK"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Derive the Cardano address, which hands the phrase to the engine's Cardano code.
+        tap(app.buttons["Receive"], until: app.buttons["Cardano"])
+        app.buttons["Cardano"].tap()
+        let cardano = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'addr_test1q'")).firstMatch
+        XCTAssertTrue(cardano.waitForExistence(timeout: 60), "Cardano address derived")
+        app.buttons["Done"].tap()
 
         // Show the phrase again.
         app.tabBars.buttons["Settings"].tap()

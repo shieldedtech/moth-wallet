@@ -1,52 +1,83 @@
-"""Searches files for a recovery phrase and the seed derived from it. Prints only where and what kind
-of match, never the matched text.
+"""Searches files for a recovery phrase and the secrets derived from it: its BIP-39 seed and its
+entropy. Prints only where and what kind of match, never the matched text.
 
     python3 -I scripts/phrase-scan.py PHRASE_FILE PATH...   (a PATH may be a directory)
 
-Exits 1 if any file holds them, and 2 if it could not scan: a PATH that holds no readable file, or
-any other error. A scan that looked at nothing must not pass.
+Exits 1 if any file holds them, and 2 if it could not scan: a PATH that holds no readable file, a
+file it could not read, no BIP-39 wordlist, or any other error. A scan that looked at nothing must
+not pass. The English wordlist comes from @scure/bip39 in the repo's node_modules.
 
 Rather than list every way the words or seed could be stored, each file is normalised and the
 normalised forms are searched:
 - the phrase: 3 or more consecutive words in order, with any short run of non-letters between them
   (spaces, JSON quotes and commas, indents), in any case;
-- the seed: any 16 bytes of it in a row, as raw bytes or hex (with or without separators), or any 12
-  of its byte values in a row among the file's numbers, consecutive (a JSON or Swift array) or every
-  other number (an index-keyed object such as JSON.stringify of a Uint8Array gives);
-- base64: every run that looks like base64, including runs wrapped across lines, is decoded at each
-  alignment and in both alphabets, and what it decodes to is searched again in all of the above
-  ways, so base64 of a JSON word list, of UTF-16 text or of the seed is found;
+- the seed and the entropy: any 16 bytes of either in a row, as raw bytes or as hex with any
+  separators (aa:bb, "aa";"bb", 0xaa, 0xbb), or any 12 of their byte values in a row among the
+  file's numbers (signed or not), consecutive (a JSON or Swift array) or every other number (an
+  index-keyed object such as JSON.stringify of a Uint8Array gives);
+- base64 and hex: every run that looks like either, including base64 wrapped across lines, is
+  decoded at each alignment (base64 in both alphabets), and what it decodes to is searched again in
+  all of these ways, so base64 of a JSON word list or the phrase as hex is found;
 - UTF-16: the even and the odd bytes of each file are searched again in all of the above ways, which
   turns UTF-16 text of either byte order (WebKit's localStorage values, for one) into plain text.
-Compressed and encrypted data, and files that are not regular files, are not looked into. A file that
-cannot be read is a scan error.
+Compressed and encrypted data, plists in binary or XML form, UTF-32, and files that are not regular
+files are not looked into. A file that cannot be read is a scan error.
 
 """
 import base64, hashlib, os, re, stat, sys
 
-WINDOW = 16  # seed bytes in a row that count as a leak, as bytes or hex
-NUMBERS = 12  # seed byte values in a row that count as a leak, among a file's numbers
-DEPTH = 2  # how many layers of base64 to decode
+WINDOW = 16  # secret bytes in a row that count as a leak, as bytes or hex
+NUMBERS = 12  # secret byte values in a row that count as a leak, among a file's numbers
+DEPTH = 2  # how many layers of base64 or hex to decode
+WORDLIST = os.path.join('node_modules', '@scure', 'bip39', 'wordlists', 'english.js')
+
+
+def wordlist():
+    """The BIP-39 English wordlist, from the nearest node_modules above this script."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        path = os.path.join(here, WORDLIST)
+        if os.path.isfile(path):
+            words = open(path).read().split('`')[1].split()  # the list is one template string
+            if len(words) != 2048:
+                raise ValueError(f'{path} holds {len(words)} words, not 2048')
+            return words
+        if os.path.dirname(here) == here:
+            raise FileNotFoundError(WORDLIST)
+        here = os.path.dirname(here)
+
+
+def entropy(words, english):
+    """The BIP-39 entropy the phrase encodes: each word's 11-bit index, less the checksum bits."""
+    index = {w: i for i, w in enumerate(english)}
+    bits = ''.join(f'{index[w]:011b}' for w in words)
+    size = len(bits) * 32 // 33
+    return int(bits[:size], 2).to_bytes(size // 8, 'big')
 
 
 class Scanner:
-    def __init__(self, words):
+    def __init__(self, words, english):
         phrase = ' '.join(words)
-        # The wallet's seed is the BIP-39 seed of the phrase, with no passphrase.
-        seed = hashlib.pbkdf2_hmac('sha512', phrase.encode(), b'mnemonic', 2048)
-        windows = [seed[i:i + WINDOW] for i in range(len(seed) - WINDOW + 1)]
+        # The wallet's seed is the BIP-39 seed of the phrase, with no passphrase. The entropy is what
+        # the words encode; some derivations (Cardano's, for one) start from it rather than the seed.
+        secrets = {
+            'seed': hashlib.pbkdf2_hmac('sha512', phrase.encode(), b'mnemonic', 2048),
+            'entropy': entropy(words, english),
+        }
 
         sep = rb'[^a-z]{1,64}'
         triples = [words[i:i + 3] for i in range(len(words) - 2)]
         # Matched against the data lowercased, so text in any case is found.
-        self.text = {
-            '3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples)),
-            'seed hex': re.compile(b'|'.join(w.hex().encode() for w in windows)),
-        }
-        # Matched against the data as it is.
-        self.exact = {'seed bytes': re.compile(b'|'.join(re.escape(w) for w in windows))}
-        self.runs = {tuple(seed[i:i + NUMBERS]) for i in range(len(seed) - NUMBERS + 1)}
-        self.firsts = {r[0] for r in self.runs}
+        self.text = {'3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples))}
+        self.hex = {}  # matched against the data's hex digits alone, whatever separates them
+        self.exact = {}  # matched against the data as it is
+        self.runs = {}
+        for name, secret in secrets.items():
+            windows = [secret[i:i + WINDOW] for i in range(len(secret) - WINDOW + 1)]
+            self.hex[f'{name} hex'] = re.compile(b'|'.join(w.hex().encode() for w in windows))
+            self.exact[f'{name} bytes'] = re.compile(b'|'.join(re.escape(w) for w in windows))
+            self.runs[f'{name} as numbers'] = {tuple(secret[i:i + NUMBERS]) for i in range(len(secret) - NUMBERS + 1)}
+        self.firsts = {r[0] for runs in self.runs.values() for r in runs}
 
     def kinds(self, data, depth=0, narrowed=False):
         """The kinds of match in `data`, as a set of names."""
@@ -57,32 +88,39 @@ class Scanner:
         lower = data.lower()
         found |= {name for name, pattern in self.text.items() if pattern.search(lower)}
         found |= {name for name, pattern in self.exact.items() if pattern.search(data)}
-        # Hex written with separators: aa:bb, "aa bb", 0xaa, 0xbb.
-        if self.text['seed hex'].search(re.sub(rb'0x|[\s:,\-]', b'', lower)):
-            found.add('seed hex')
-        if self.in_numbers(data):
-            found.add('seed as numbers')
+        digits = re.sub(rb'[^0-9a-f]', b'', re.sub(rb'0x', b'', lower))
+        found |= {name for name, pattern in self.hex.items() if pattern.search(digits)}
+        found |= self.in_numbers(data)
         if depth < DEPTH:
-            for decoded in base64_decodings(data):
-                found |= {f'{name} in base64' for name in self.kinds(decoded, depth + 1, narrowed)}
+            for kind, decoded in decodings(data):
+                found |= {f'{name} in {kind}' for name in self.kinds(decoded, depth + 1, narrowed)}
         return found
 
     def in_numbers(self, data):
-        numbers = [int(n, 16) if n.startswith(b'0x') else int(n) for n in re.findall(rb'0x[0-9a-fA-F]{1,2}\b|\d{1,3}', data)]
+        """Which secrets' byte values appear in a row among the data's numbers, read as bytes."""
+        numbers = [int(n) & 0xff for n in re.findall(rb'-?\d{1,3}', data)]
+        found = set()
         for i, n in enumerate(numbers):
-            if n in self.firsts and (tuple(numbers[i:i + NUMBERS]) in self.runs
-                                     or tuple(numbers[i:i + 2 * NUMBERS:2]) in self.runs):
-                return True
-        return False
+            if n in self.firsts:
+                for name, runs in self.runs.items():
+                    if tuple(numbers[i:i + NUMBERS]) in runs or tuple(numbers[i:i + 2 * NUMBERS:2]) in runs:
+                        found.add(name)
+        return found
 
 
 # A run of base64 characters, which may be wrapped across lines (also as an escaped \n in JSON).
 BASE64_RUN = re.compile(rb'(?:[A-Za-z0-9+/_-]|\r?\n|\\[nr]){20,}')
+HEX_RUN = re.compile(rb'[0-9a-fA-F]{32,}')
 TO_STANDARD = bytes.maketrans(b'-_', b'+/')
 
 
-def base64_decodings(data):
-    """Each base64-looking run in `data`, decoded from each of the 4 positions it could start at."""
+def decodings(data):
+    """Each base64- or hex-looking run in `data`, decoded from each position it could start at."""
+    for match in HEX_RUN.finditer(data):
+        run = match.group()
+        for start in range(2):
+            part = run[start:]
+            yield 'hex', bytes.fromhex(part[:len(part) // 2 * 2].decode())
     for match in BASE64_RUN.finditer(data):
         run = re.sub(rb'\r|\n|\\[nr]', b'', match.group()).translate(TO_STANDARD)
         for start in range(4):
@@ -90,12 +128,12 @@ def base64_decodings(data):
             # Pad the tail rather than cut it, which would lose the last byte or two.
             part = part[:len(part) - 1] if len(part) % 4 == 1 else part + b'=' * (-len(part) % 4)
             if part:
-                yield base64.b64decode(part)
+                yield 'base64', base64.b64decode(part)
 
 
 def main():
     phrase_file, *roots = sys.argv[1:]
-    scanner = Scanner(open(phrase_file).read().split())
+    scanner = Scanner(open(phrase_file).read().split(), wordlist())
 
     hits, scanned, empty, unread = [], 0, [], []
     for root in roots:

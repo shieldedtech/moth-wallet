@@ -1,16 +1,23 @@
-"""Tests for phrase-scan.py: every form of the phrase and seed it looks for is found wherever it sits
-in a file, and a scan that read nothing or failed does not pass.
+"""Tests for phrase-scan.py: every form of the phrase, seed and entropy it looks for is found wherever
+it sits in a file, and a scan that read nothing or failed does not pass.
 
     python3 -I scripts/test_phrase_scan.py
 """
-import base64, hashlib, json, os, re, subprocess, sys, tempfile, unittest
+import base64, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile, unittest
 
 SCAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'phrase-scan.py')
-# A made-up phrase: the scan only needs words, not a valid checksum.
-WORDS = ('alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november '
-         'oscar papa quebec romeo sierra tango uniform victor whiskey xray').split()
+sys.dont_write_bytecode = True  # importing the scan below must not leave __pycache__ in scripts/
+_spec = importlib.util.spec_from_file_location('phrase_scan', SCAN)
+scan_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(scan_module)
+ENGLISH = scan_module.wordlist()
+# 24 distinct BIP-39 words. The scan needs real words, for the entropy, but not a valid checksum.
+WORDS = [ENGLISH[i * 85 + 7] for i in range(24)]
 PHRASE = ' '.join(WORDS).encode()
 SEED = hashlib.pbkdf2_hmac('sha512', PHRASE, b'mnemonic', 2048)
+# Worked by hand rather than with the scan's own function, so a bug there is not copied here.
+_bits = ''.join(f'{ENGLISH.index(w):011b}' for w in WORDS)
+ENTROPY = int(_bits[:256], 2).to_bytes(32, 'big')
 
 FORMS = {
     'UTF-8': PHRASE,
@@ -46,6 +53,18 @@ for start in (0, 7, 16, 31, 48):
     FORMS[f'seed hex {start}-{start + 16}'] = part.hex().encode()
     FORMS[f'seed base64 {start}-{start + 16}'] = base64.b64encode(part)
     FORMS[f'seed byte array {start}-{start + 12}'] = json.dumps(list(SEED[start:start + 12])).encode()
+# The entropy and phrase as bytes and as hex in the shapes a program might write them.
+FORMS['entropy hex'] = ENTROPY.hex().encode()
+FORMS['entropy bytes'] = ENTROPY
+FORMS['entropy base64'] = base64.b64encode(ENTROPY)
+FORMS['entropy byte array'] = json.dumps(list(ENTROPY)).encode()
+FORMS['entropy hex 16-32'] = ENTROPY[16:].hex().encode()
+FORMS['phrase as hex'] = PHRASE.hex().encode()
+FORMS['phrase as hex, upper case'] = PHRASE.hex().upper().encode()
+FORMS['seed as a quoted hex array'] = json.dumps([f'{b:02x}' for b in SEED]).encode()
+FORMS['seed hex separated by semicolons'] = ';'.join(f'{b:02x}' for b in SEED).encode()
+FORMS['seed as signed bytes'] = json.dumps([b - 256 if b > 127 else b for b in SEED]).encode()
+FORMS['base64 of the entropy hex'] = base64.b64encode(ENTROPY.hex().encode())
 # Each byte form again inside UTF-16 text, as WebKit stores a localStorage value (e.g. btoa(phrase)).
 for name in ('seed hex', 'seed byte array', 'seed as an index-keyed object', 'URL-safe base64'):
     FORMS[f'{name}, UTF-16 LE'] = FORMS[name].decode().encode('utf-16-le')
@@ -64,7 +83,7 @@ for lead in range(3):
 # Each must scan clean: they share nothing with the phrase or seed but their shape.
 OTHER = hashlib.pbkdf2_hmac('sha512', b'zulu yankee xray', b'mnemonic', 2048)
 CLEAN = {
-    'random bytes and two words': os.urandom(100_000) + b'alpha bravo zulu',
+    'random bytes and two words': os.urandom(100_000) + ' '.join(WORDS[:2] + ['zoo']).encode(),
     'words out of order': b' '.join(w.encode() for w in reversed(WORDS)),
     'base64 of random bytes': base64.encodebytes(os.urandom(200_000)),
     'another seed in every form': OTHER + OTHER.hex().encode() + json.dumps(list(OTHER)).encode()
@@ -134,6 +153,10 @@ class PhraseScanTest(unittest.TestCase):
         os.mkfifo(os.path.join(tree, 'fifo'))
         self.path('tree/clean', b'x')
         self.assertEqual(self.scan(tree).returncode, 0)
+
+    def test_a_word_outside_the_wordlist_fails_the_scan(self):
+        self.phrase = self.path('bad-phrase', PHRASE + b' notaword')
+        self.assertEqual(self.scan(self.path('clean', b'x')).returncode, 2)
 
     def test_an_error_fails_without_reading_as_a_find(self):
         self.phrase = os.path.join(self.dir.name, 'no-phrase-file')

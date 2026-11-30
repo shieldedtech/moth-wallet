@@ -137,6 +137,46 @@ mod tests {
         assert_eq!(call(None, Method::POST).await.status(), StatusCode::OK);
     }
 
+    /// Sends `GET /version` with `origin` to the server `server()` builds, the one the app runs,
+    /// and returns the response's status line and headers, lowercased. The tests above build their
+    /// own app around `cors()`, so only these see whether `server()` applies it.
+    async fn ask_real_server(origin: &str) -> String {
+        use std::io::{Read, Write};
+        let (srv, port) = server(0, false, WorkerPool::new(1, 1, 5.0), &[ENGINE_ORIGIN]).unwrap();
+        let handle = srv.handle();
+        actix_web::rt::spawn(srv);
+        let origin = origin.to_string();
+        let response = tokio::task::spawn_blocking(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET /version HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        })
+        .await
+        .unwrap();
+        handle.stop(false).await;
+        response.split("\r\n\r\n").next().unwrap().to_lowercase()
+    }
+
+    #[actix_web::test]
+    async fn the_real_server_refuses_a_foreign_origin() {
+        let head = ask_real_server("http://127.0.0.1:5175").await;
+        assert!(head.starts_with("http/1.1 400"), "{head}");
+        assert!(!head.contains("access-control-allow-origin"), "{head}");
+    }
+
+    #[actix_web::test]
+    async fn the_real_server_answers_the_engine_with_cors_headers() {
+        let head = ask_real_server(ENGINE_ORIGIN).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains("access-control-allow-origin: moth://engine"), "{head}");
+    }
+
     #[actix_web::test]
     async fn a_foreign_preflight_gets_no_permission() {
         let app = test::init_service(
