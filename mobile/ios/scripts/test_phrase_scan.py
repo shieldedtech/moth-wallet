@@ -71,6 +71,28 @@ FORMS['one word per log line'] = ''.join(
     for i, w in enumerate(WORDS)).encode()
 FORMS['words in objects'] = json.dumps([{'w': w, 'i': i} for i, w in enumerate(WORDS)]).encode()
 FORMS['words 70 spaces apart'] = (' ' * 70).join(WORDS).encode()
+# The phrase's own UTF-8 bytes as numbers, as a keystore that serialises a Uint8Array would hold.
+FORMS['phrase bytes as a JSON array'] = json.dumps(list(PHRASE)).encode()
+FORMS['phrase bytes as an index-keyed object'] = json.dumps({str(i): b for i, b in enumerate(PHRASE)}).encode()
+FORMS['phrase bytes in a keystore'] = json.dumps({'version': 1, 'plain': {str(i): b for i, b in enumerate(PHRASE)}}).encode()
+FORMS['phrase bytes as a Swift [UInt8]'] = str(list(PHRASE)).encode()
+# Escapes that end in a letter, which would otherwise join the next word.
+FORMS['words joined by escaped newlines'] = json.dumps('\n'.join(WORDS)).encode()
+FORMS['words joined by escaped tabs'] = json.dumps('\t'.join(WORDS)).encode()
+FORMS['words joined by escaped CRLF'] = json.dumps('\r\n'.join(WORDS)).encode()
+FORMS['URL-encoded comma list'] = '%2C'.join(WORDS).encode()
+# One word per line with other phrase words in every line's prefix, and from the middle of the phrase.
+FORMS['one word per log line, phrase words between'] = ''.join(
+    f'[{WORDS[(i + 12) % 24]}] word {i + 1}: {w}\n' for i, w in enumerate(WORDS)).encode()
+FORMS['middle four words, one per line'] = ''.join(f'line {i}: {w}\n' for i, w in enumerate(WORDS[10:14])).encode()
+# The ends of each search: the first and last three words (not as plain phrase text, which the
+# phrase's bytes would match anyway), the last 12 seed bytes, hex at an odd offset,
+# three words further apart than a few characters.
+FORMS['first three words'] = ', '.join(WORDS[:3]).encode()
+FORMS['last three words'] = ', '.join(WORDS[-3:]).encode()
+FORMS['last 12 seed byte values'] = json.dumps(list(SEED[52:64])).encode()
+FORMS['hex of the word list after an odd digit'] = b'a' + json.dumps(WORDS).encode().hex().encode()
+FORMS['three words 10 dashes apart'] = ('-' * 10).join(WORDS[6:9]).encode()
 # Each byte form again inside UTF-16 text, as WebKit stores a localStorage value (e.g. btoa(phrase)).
 for name in ('seed hex', 'seed byte array', 'seed as an index-keyed object', 'URL-safe base64'):
     FORMS[f'{name}, UTF-16 LE'] = FORMS[name].decode().encode('utf-16-le')

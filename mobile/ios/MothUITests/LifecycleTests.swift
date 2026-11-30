@@ -30,11 +30,13 @@ final class LifecycleTests: XCTestCase {
         app.tabBars.buttons["Wallet"].tap()
 
         // The idle check runs every 20 s, so a one-minute lock starts 60–80 s after the last tap, and
-        // locking takes more (about 13 s on a local simulator, which showed it at 93 s). A two-minute
-        // lock would show at about 133 s at the earliest, so the bound sits between the two.
+        // `started` is about 2 s after that tap. Locking then takes L more (4–13 s in local runs), so
+        // a one-minute lock shows at 58 + L to 78 + L s, and a two-minute one at 118 + L s at the
+        // earliest. Both bounds sit between. Because of the 20 s tick, a lock a little short of a
+        // minute (45 s, say) is only caught on some runs.
         let started = Date()
-        XCTAssertTrue(app.staticTexts["Moth is locked"].waitForExistence(timeout: 120), "auto-locked within 120 s of idling")
+        XCTAssertTrue(app.staticTexts["Moth is locked"].waitForExistence(timeout: 110), "auto-locked within 110 s of idling")
         let elapsed = Date().timeIntervalSince(started)
-        XCTAssertGreaterThan(elapsed, 50, "not before the minute was up (locked after \(Int(elapsed)) s)")
+        XCTAssertGreaterThan(elapsed, 58, "not before the minute was up (locked after \(Int(elapsed)) s)")
     }
 }

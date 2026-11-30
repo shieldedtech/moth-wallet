@@ -1,5 +1,5 @@
-"""Searches files for a recovery phrase and the secrets derived from it: its BIP-39 seed and its
-entropy. Prints only where and what kind of match, never the matched text.
+"""Searches files for a recovery phrase, its UTF-8 bytes and the secrets derived from it: its BIP-39
+seed and its entropy. Prints only where and what kind of match, never the matched text.
 
     python3 -I scripts/phrase-scan.py PHRASE_FILE PATH...   (a PATH may be a directory)
 
@@ -11,11 +11,13 @@ Rather than list every way the words or seed could be stored, each file is norma
 normalised forms are searched:
 - the phrase: 3 or more consecutive words in order, with any short run of non-letters between them
   (spaces, JSON quotes and commas, indents), in any case; or 4 consecutive words in order as whole
-  words with up to 240 bytes of anything between each (one word per log line, {"w": word} objects);
-- the seed and the entropy: any 16 bytes of either in a row, as raw bytes or as hex whose
-  separators hold no hex digits (aa:bb, "aa";"bb", 0xaa, 0xbb, \xaa), or any 12 of their byte values in a row among the
-  file's numbers (signed or not), consecutive (a JSON or Swift array) or every other number (an
-  index-keyed object such as JSON.stringify of a Uint8Array gives);
+  words, each within 240 bytes of the last whatever lies between, other phrase words included (one
+  word per log line, {"w": word} objects). Escapes that end in a letter (\n, \t, %2C) count as
+  spaces;
+- the seed, the entropy and the phrase's own bytes: any 16 bytes of one in a row, as raw bytes or
+  as hex whose separators hold no hex digits (aa:bb, "aa";"bb", 0xaa, 0xbb, \xaa), or any 12 of
+  their byte values in a row among the file's numbers (signed or not), consecutive (a JSON or Swift
+  array) or every other number (an index-keyed object such as JSON.stringify of a Uint8Array gives);
 - base64 and hex: every run that looks like either, including base64 wrapped across lines, is
   decoded at each alignment (base64 in both alphabets), and what it decodes to is searched again in
   all of these ways, so base64 of a JSON word list or the phrase as hex is found;
@@ -27,7 +29,7 @@ files are skipped. A file or directory that cannot be read, or an empty file giv
 scan error. Symbolic links to directories are followed.
 
 """
-import base64, hashlib, os, re, stat, sys
+import base64, bisect, hashlib, os, re, stat, sys
 
 WINDOW = 16  # secret bytes in a row that count as a leak, as bytes or hex
 NUMBERS = 12  # secret byte values in a row that count as a leak, among a file's numbers
@@ -67,6 +69,8 @@ class Scanner:
         secrets = {
             'seed': hashlib.pbkdf2_hmac('sha512', phrase.encode(), b'mnemonic', 2048),
             'entropy': entropy(words, english),
+            # The phrase's own UTF-8 bytes: a Uint8Array of them serialises as numbers, not text.
+            'phrase': phrase.encode(),
         }
 
         sep = rb'[^a-z]{1,64}'
@@ -74,7 +78,7 @@ class Scanner:
         # Matched against the data lowercased, so text in any case is found.
         self.text = {'3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples))}
         self.words = {w.encode() for w in words}
-        self.quads = {tuple(w.encode() for w in words[i:i + 4]) for i in range(len(words) - 3)}
+        self.sequence = [w.encode() for w in words]
         self.hex = {}  # matched against the data's hex digits alone, whatever separates them
         self.exact = {}  # matched against the data as it is
         self.runs = {}
@@ -92,8 +96,10 @@ class Scanner:
             for half in (data[0::2], data[1::2]):
                 found |= {f'{name} as UTF-16' for name in self.kinds(half, depth, narrowed=True)}
         lower = data.lower()
-        found |= {name for name, pattern in self.text.items() if pattern.search(lower)}
-        if self.spread_out(lower):
+        # An escape such as \n or %2c ends in a letter that would join the next word.
+        words = re.sub(rb'\\[nrt]|%[0-9a-f]{2}', b' ', lower)
+        found |= {name for name, pattern in self.text.items() if pattern.search(words)}
+        if self.spread_out(words):
             found.add('4 consecutive words, spread out')
         found |= {name for name, pattern in self.exact.items() if pattern.search(data)}
         digits = re.sub(rb'[^0-9a-f]', b'', re.sub(rb'0x', b'', lower))
@@ -107,11 +113,22 @@ class Scanner:
     def spread_out(self, lower):
         """Whether 4 consecutive phrase words appear in order as whole words, each within SPREAD
         bytes of the last, whatever lies between (one word per log line, say)."""
-        hits = [(m.start(), m.group()) for m in re.finditer(rb'[a-z]+', lower) if m.group() in self.words]
-        for i in range(len(hits) - 3):
-            run = hits[i:i + 4]
-            if tuple(w for _, w in run) in self.quads and all(b[0] - a[0] <= SPREAD for a, b in zip(run, run[1:])):
-                return True
+        at = {}
+        for m in re.finditer(rb'[a-z]+', lower):
+            if m.group() in self.words:
+                at.setdefault(m.group(), []).append(m.start())
+        # Other words, phrase words included, may sit between: look for each next word within reach.
+        for i in range(len(self.sequence) - 3):
+            for start in at.get(self.sequence[i], []):
+                position = start
+                for word in self.sequence[i + 1:i + 4]:
+                    places = at.get(word, [])
+                    j = bisect.bisect_right(places, position)
+                    if j == len(places) or places[j] - position > SPREAD:
+                        break
+                    position = places[j]
+                else:
+                    return True
         return False
 
     def in_numbers(self, data):
