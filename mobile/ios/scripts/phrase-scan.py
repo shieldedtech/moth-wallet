@@ -6,58 +6,99 @@ of match, never the matched text.
 Exits 1 if any file holds them, and 2 if it could not scan: a PATH that holds no readable file, or
 any other error. A scan that looked at nothing must not pass.
 
-The phrase is looked for as text (UTF-8 or UTF-16, as WebKit stores localStorage values) and as
-base64; the seed as hex, raw bytes, base64 and a JSON array of byte values.
+Rather than list every way the words or seed could be stored, each file is normalised and the
+normalised forms are searched:
+- the phrase: 3 or more consecutive words in order, with any short run of non-letters between them
+  (spaces, JSON quotes and commas, indents), as UTF-8 or UTF-16 text, in any case;
+- the seed: any 16 bytes of it in a row, as raw bytes or hex (with or without separators), or any 12
+  of its byte values in a row among the file's numbers, consecutive (a JSON or Swift array) or every
+  other number (an index-keyed object such as JSON.stringify of a Uint8Array gives);
+- base64: every run that looks like base64, including runs wrapped across lines, is decoded at each
+  alignment and in both alphabets, and what it decodes to is searched again in all of the above
+  ways, so base64 of a JSON word list, of UTF-16 text or of the seed is found.
+Compressed and encrypted data are not looked into.
 """
 import base64, hashlib, os, re, sys
 
-
-def base64_forms(data):
-    """What `data` looks like inside a longer base64 string, at each of the 3 alignments, in the
-    standard and URL-safe alphabets. Characters that also encode neighbouring bytes are dropped."""
-    forms = []
-    for lead in range(3):
-        encoded = base64.b64encode(bytes(lead) + data).rstrip(b'=')
-        start = (lead * 8 + 5) // 6  # the first character whose bits are all from `data`
-        end = (lead + len(data)) * 8 // 6  # past the last one
-        middle = encoded[start:end]
-        forms += [middle, middle.translate(bytes.maketrans(b'+/', b'-_'))]
-    return forms
+WINDOW = 16  # seed bytes in a row that count as a leak, as bytes or hex
+NUMBERS = 12  # seed byte values in a row that count as a leak, among a file's numbers
+DEPTH = 2  # how many layers of base64 to decode
 
 
-def utf16(pattern_text, separator):
+def utf16(words, separator):
     """`words` joined by `separator`, for UTF-16 little- and big-endian text."""
     return [
-        separator.join(re.escape(w.encode('utf-16-le')) for w in pattern_text),
-        separator.join(re.escape(w.encode('utf-16-be')) for w in pattern_text),
+        separator.join(re.escape(w.encode('utf-16-le')) for w in words),
+        separator.join(re.escape(w.encode('utf-16-be')) for w in words),
     ]
+
+
+class Scanner:
+    def __init__(self, words):
+        phrase = ' '.join(words)
+        # The wallet's seed is the BIP-39 seed of the phrase, with no passphrase.
+        seed = hashlib.pbkdf2_hmac('sha512', phrase.encode(), b'mnemonic', 2048)
+        windows = [seed[i:i + WINDOW] for i in range(len(seed) - WINDOW + 1)]
+
+        sep = rb'[^a-z]{1,64}'
+        sep16 = rb'(?:[^a-z]\x00|\x00[^a-z]){1,64}'
+        triples = [words[i:i + 3] for i in range(len(words) - 2)]
+        # Matched against the data lowercased, so text in any case is found.
+        self.text = {
+            '3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples)),
+            '3 consecutive words as UTF-16': re.compile(b'|'.join(p for t in triples for p in utf16(t, sep16))),
+            'seed hex': re.compile(b'|'.join(w.hex().encode() for w in windows)),
+        }
+        # Matched against the data as it is.
+        self.exact = {'seed bytes': re.compile(b'|'.join(re.escape(w) for w in windows))}
+        self.runs = {tuple(seed[i:i + NUMBERS]) for i in range(len(seed) - NUMBERS + 1)}
+        self.firsts = {r[0] for r in self.runs}
+
+    def kinds(self, data, depth=0):
+        """The kinds of match in `data`, as a set of names."""
+        found = set()
+        lower = data.lower()
+        found |= {name for name, pattern in self.text.items() if pattern.search(lower)}
+        found |= {name for name, pattern in self.exact.items() if pattern.search(data)}
+        # Hex written with separators: aa:bb, "aa bb", 0xaa, 0xbb.
+        if self.text['seed hex'].search(re.sub(rb'0x|[\s:,\-]', b'', lower)):
+            found.add('seed hex')
+        if self.in_numbers(data):
+            found.add('seed as numbers')
+        if depth < DEPTH:
+            for decoded in base64_decodings(data):
+                found |= {f'{name} in base64' for name in self.kinds(decoded, depth + 1)}
+        return found
+
+    def in_numbers(self, data):
+        numbers = [int(n, 16) if n.startswith(b'0x') else int(n) for n in re.findall(rb'0x[0-9a-fA-F]{1,2}\b|\d{1,3}', data)]
+        for i, n in enumerate(numbers):
+            if n in self.firsts and (tuple(numbers[i:i + NUMBERS]) in self.runs
+                                     or tuple(numbers[i:i + 2 * NUMBERS:2]) in self.runs):
+                return True
+        return False
+
+
+# A run of base64 characters, which may be wrapped across lines (also as an escaped \n in JSON).
+BASE64_RUN = re.compile(rb'(?:[A-Za-z0-9+/_-]|\r?\n|\\[nr]){20,}')
+TO_STANDARD = bytes.maketrans(b'-_', b'+/')
+
+
+def base64_decodings(data):
+    """Each base64-looking run in `data`, decoded from each of the 4 positions it could start at."""
+    for match in BASE64_RUN.finditer(data):
+        run = re.sub(rb'\r|\n|\\[nr]', b'', match.group()).translate(TO_STANDARD)
+        for start in range(4):
+            part = run[start:]
+            # Pad the tail rather than cut it, which would lose the last byte or two.
+            part = part[:len(part) - 1] if len(part) % 4 == 1 else part + b'=' * (-len(part) % 4)
+            if part:
+                yield base64.b64decode(part)
 
 
 def main():
     phrase_file, *roots = sys.argv[1:]
-    words = open(phrase_file).read().split()
-    phrase = ' '.join(words)
-    # The wallet's seed is the BIP-39 seed of the phrase, with no passphrase.
-    seed = hashlib.pbkdf2_hmac('sha512', phrase.encode(), b'mnemonic', 2048)
-
-    sep = rb'[^a-z]{1,8}'
-    sep16 = rb'(?:[^a-z]\x00|\x00[^a-z]){1,8}'
-    triples = [words[i:i + 3] for i in range(len(words) - 2)]
-    # Matched against the file lowercased, so text in any case is found.
-    text = {
-        'full phrase': re.compile(sep.join(re.escape(w.encode()) for w in words)),
-        '3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples)),
-        'full phrase as UTF-16': re.compile(b'|'.join(utf16(words, sep16))),
-        '3 consecutive words as UTF-16': re.compile(b'|'.join(p for t in triples for p in utf16(t, sep16))),
-        'seed hex': re.compile(b'(' + seed[:16].hex().encode() + b'|' + seed[32:48].hex().encode() + b')'),
-        'seed as a byte array': re.compile(rb'\[\s*' + rb'\s*,\s*'.join(str(b).encode() for b in seed[:12])),
-    }
-    # Matched against the file as it is: base64 and raw bytes are case-sensitive.
-    exact = {
-        'full phrase as base64': re.compile(b'|'.join(re.escape(f) for f in base64_forms(phrase.encode()))),
-        'seed bytes': re.compile(re.escape(seed[:16]) + b'|' + re.escape(seed[32:48])),
-        'seed as base64': re.compile(b'|'.join(re.escape(f) for f in base64_forms(seed[:24]) + base64_forms(seed[32:56]))),
-    }
+    scanner = Scanner(open(phrase_file).read().split())
 
     hits, scanned, empty = [], 0, []
     for root in roots:
@@ -69,9 +110,7 @@ def main():
             except OSError:
                 continue
             count += 1
-            lower = data.lower()
-            hits += [(name, path) for name, pattern in text.items() if pattern.search(lower)]
-            hits += [(name, path) for name, pattern in exact.items() if pattern.search(data)]
+            hits += [(name, path) for name in sorted(scanner.kinds(data))]
         scanned += count
         if count == 0:
             empty.append(root)

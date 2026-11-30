@@ -41,7 +41,12 @@ final class ConnectorRejectTests: XCTestCase {
         XCTAssertTrue(pageSays(web, "User rejected the connection request").waitForExistence(timeout: 30), "DApp told of the rejection")
         XCTAssertFalse(web.buttons["All addresses"].isEnabled, "still disconnected")
         app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(reveal(app.staticTexts["No DApps are connected."], in: app).waitForExistence(timeout: 10), "nothing granted")
+        // The list shows its empty text until its load returns, so that text alone proves nothing. Bring
+        // the section on screen (forms only create rows that are), then give the load time to show the site.
+        let sitesHeader = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Connected sites'")).firstMatch
+        XCTAssertTrue(reveal(sitesHeader, in: app).waitForExistence(timeout: 10), "connected sites on screen")
+        XCTAssertFalse(app.staticTexts["http://127.0.0.1:5174"].waitForExistence(timeout: 5), "nothing granted")
+        XCTAssertTrue(app.staticTexts["No DApps are connected."].exists, "no other site granted")
 
         // Connect, then reject a signing request.
         app.tabBars.buttons["Browser"].tap()

@@ -46,26 +46,42 @@ final class RecoveryPhraseLeakTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["24"].waitForExistence(timeout: 30), "phrase shown again")
         app.buttons["Done"].tap()
 
-        // Import a phrase that fails its checksum, then the real one. Either may end in an alert
-        // (a duplicate, say); what matters is that neither writes the words anywhere.
+        // Import a phrase that fails its checksum: the rejection must not write the words anywhere.
+        let restoreSheet = app.navigationBars["Restore"]
+        let failed = app.alerts["Something went wrong"]
         var swapped = words
         swapped.swapAt(0, 1)
-        for attempt in [swapped.joined(separator: " "), phrase] {
-            app.tabBars.buttons["Settings"].tap()
-            reveal(app.buttons["Import a recovery phrase"], in: app).tap()
-            let editor = app.textViews.firstMatch
-            XCTAssertTrue(editor.waitForExistence(timeout: 10), "import sheet")
-            editor.tap()
-            editor.typeText(attempt)
-            app.buttons["Restore"].tap()
-            let failed = app.alerts["Something went wrong"]
-            if failed.waitForExistence(timeout: 15) { failed.buttons.firstMatch.tap() }
-            if app.tabBars.buttons["Wallet"].exists { app.tabBars.buttons["Wallet"].tap() }
-            unlockOrCreate(app)
-        }
+        importPhrase(swapped.joined(separator: " "), in: app)
+        XCTAssertTrue(failed.waitForExistence(timeout: 30), "bad phrase rejected")
+        failed.buttons.firstMatch.tap()
+        // Today a rejected import also closes its sheet, losing the typed words, which may change.
+        // Either way is fine here: what matters is that the next import starts from an empty sheet,
+        // which importPhrase checks.
+        if restoreSheet.waitForExistence(timeout: 2) { restoreSheet.buttons["Cancel"].tap() }
+        XCTAssertTrue(restoreSheet.waitForNonExistence(timeout: 10), "import sheet closed")
+
+        // Then the real one, which encrypts and stores a new keystore for the scan to read. Restore
+        // never rejects a phrase that is already on the phone; it adds it as the next account.
+        importPhrase(phrase, in: app)
+        XCTAssertTrue(restoreSheet.waitForNonExistence(timeout: 120), "the real phrase imported")
+        XCTAssertFalse(failed.exists, "the real phrase imported without an error")
+        let restored = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'account-2'")).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 120), "the restored account is open")
 
         app.terminate()
         app.launch()
         unlockOrCreate(app)
+    }
+
+    /// Opens Settings → Import, checks the sheet starts empty, and submits `phrase`.
+    private func importPhrase(_ phrase: String, in app: XCUIApplication) {
+        app.tabBars.buttons["Settings"].tap()
+        reveal(app.buttons["Import a recovery phrase"], in: app).tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), "import sheet")
+        XCTAssertEqual(editor.value as? String ?? "", "", "the import sheet starts empty")
+        editor.tap()
+        editor.typeText(phrase)
+        app.navigationBars["Restore"].buttons["Restore"].tap()
     }
 }

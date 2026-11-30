@@ -72,7 +72,8 @@ export TEST_RUNNER_MOTH_CONTROL=$CONTROL
     sleep 2
   done ) &
 MATCHER=$!
-trap 'kill $MATCHER $SERVER $FIXTURES 2>/dev/null; rm -rf "$CONTROL"' EXIT
+STREAM=
+trap 'kill $MATCHER $SERVER $FIXTURES $STREAM 2>/dev/null; rm -rf "$CONTROL"' EXIT
 
 DEST="platform=iOS Simulator,id=$SIM"
 xcodebuild build-for-testing -project Moth.xcodeproj -scheme Moth -configuration Debug -destination "$DEST" -derivedDataPath build/DerivedData
@@ -89,6 +90,17 @@ for class in $CLASSES; do
   # Keychain items outlive an uninstall, and Moth never reuses a name that has one.
   xcrun simctl keychain "$SIM" reset
   start=$(date '+%Y-%m-%d %H:%M:%S')
+  # The log store drops debug messages and keeps info ones only in memory, so `log show` below
+  # never returns a leak logged at those levels, and the simulator will not change that system-wide.
+  # Record every level live instead, from the processes the app controls: its own and WebKit's,
+  # where the engine runs, less XCTest's own messages (it logs what it types, inside the app's
+  # process). The stream's output is buffered, so whether it started is checked
+  # afterwards, from what it recorded; the app launches well after the pause below.
+  xcrun simctl spawn "$SIM" log stream --level debug --style compact \
+    --predicate '(process == "Moth" OR process BEGINSWITH "com.apple.WebKit" OR subsystem BEGINSWITH "bob.shielded") AND subsystem != "com.apple.dt.xctest"' \
+    > "$CONTROL/stream" 2>&1 &
+  STREAM=$!
+  sleep 2
   xcodebuild test-without-building -project Moth.xcodeproj -scheme Moth -configuration Debug -destination "$DEST" \
     -derivedDataPath build/DerivedData -only-testing:"MothUITests/$class" \
     -resultBundlePath "$RESULTS/$class.xcresult" || {
@@ -98,6 +110,8 @@ for class in $CLASSES; do
         --predicate 'subsystem BEGINSWITH "com.apple.WebKit" OR process BEGINSWITH "com.apple.WebKit"' \
         > "$RESULTS/$class.webkit.log" 2>&1 || true
     }
+  kill -INT $STREAM 2>/dev/null; wait $STREAM 2>/dev/null || true
+  grep -q ' Moth\[' "$CONTROL/stream" || failed+=("$class (log stream recorded nothing from the app)")
   # The app's own log (engine load and failures), kept until the next class uninstalls it.
   DATA=$(xcrun simctl get_app_container "$SIM" bob.shielded.moth data 2>/dev/null) &&
     cp "$DATA/Documents/moth-debug.log" "$RESULTS/$class.moth-debug.log" 2>/dev/null || true
@@ -110,7 +124,7 @@ for class in $CLASSES; do
       failed+=("$class (system log not read)")
     DATA=$(xcrun simctl get_app_container "$SIM" bob.shielded.moth data 2>/dev/null) || DATA=
     scan=0
-    python3 -I scripts/phrase-scan.py "$CONTROL/phrase" "$CONTROL/syslog" "$DATA" || scan=$?
+    python3 -I scripts/phrase-scan.py "$CONTROL/phrase" "$CONTROL/syslog" "$CONTROL/stream" "$DATA" || scan=$?
     case $scan in
       0) ;;
       1) failed+=("$class (recovery phrase found)") ;;
@@ -118,5 +132,6 @@ for class in $CLASSES; do
     esac
     rm -f "$CONTROL/phrase" "$CONTROL/syslog"
   fi
+  rm -f "$CONTROL/stream"
 done
 [ ${#failed[@]} -eq 0 ] || { echo "error: failed: ${failed[*]}; results in mobile/ios/$RESULTS" >&2; exit 1; }
