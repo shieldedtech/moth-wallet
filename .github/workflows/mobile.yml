@@ -182,9 +182,10 @@ jobs:
       - name: UI tests (${{ env.SUITE }})
         run: scripts/ui-test.sh
 
-      # One .xcresult bundle per class, with the failure screenshots and logs. The leak test's are
-      # left out: its screenshots show the throwaway wallet's recovery phrase, and artifacts of
-      # this repository are public.
+      # One .xcresult bundle per class, with the failure screenshots and logs. Artifacts of this
+      # repository are public, so the leak test's are left out, since it handles its wallet's phrase
+      # at every step. Other classes' screenshots can also show a phrase on the backup screen; none
+      # of those wallets is ever funded.
       - name: Upload UI test results
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

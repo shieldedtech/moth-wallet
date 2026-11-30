@@ -45,10 +45,12 @@ final class IsolationTests: XCTestCase {
         web.buttons["Probe"].tap()
         let engine = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'engine: '")).firstMatch
         XCTAssertTrue(engine.waitForExistence(timeout: 10))
-        // The POST probe runs last.
-        let post = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'post: '")).firstMatch
+        // The reachability probe runs last.
+        let reach = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'reach: '")).firstMatch
         let done = NSPredicate(format: "NOT label CONTAINS 'not run'")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: done, object: post)], timeout: 30), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: done, object: reach)], timeout: 30), .completed, "probes finished")
+        // A prover that is not listening would also read as "blocked" below.
+        XCTAssertEqual(reach.label, "reach: listening", "the prover is listening on 6300")
         XCTAssertTrue(engine.label.hasPrefix("engine: blocked"), "engine origin readable from a DApp: \(engine.label)")
         // Report each probe, not just the first.
         continueAfterFailure = true

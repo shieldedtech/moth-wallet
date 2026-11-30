@@ -65,6 +65,12 @@ FORMS['seed as a quoted hex array'] = json.dumps([f'{b:02x}' for b in SEED]).enc
 FORMS['seed hex separated by semicolons'] = ';'.join(f'{b:02x}' for b in SEED).encode()
 FORMS['seed as signed bytes'] = json.dumps([b - 256 if b > 127 else b for b in SEED]).encode()
 FORMS['base64 of the entropy hex'] = base64.b64encode(ENTROPY.hex().encode())
+# Words spread out with text between them: one per log line, labelled, or in objects.
+FORMS['one word per log line'] = ''.join(
+    f'2026-11-30 10:00:{i:02d}.123456+0000 Df Moth[1234:5678] [bob.shielded.moth:wallet] word {i + 1}: {w}\n'
+    for i, w in enumerate(WORDS)).encode()
+FORMS['words in objects'] = json.dumps([{'w': w, 'i': i} for i, w in enumerate(WORDS)]).encode()
+FORMS['words 70 spaces apart'] = (' ' * 70).join(WORDS).encode()
 # Each byte form again inside UTF-16 text, as WebKit stores a localStorage value (e.g. btoa(phrase)).
 for name in ('seed hex', 'seed byte array', 'seed as an index-keyed object', 'URL-safe base64'):
     FORMS[f'{name}, UTF-16 LE'] = FORMS[name].decode().encode('utf-16-le')
@@ -90,6 +96,9 @@ CLEAN = {
         + json.dumps({str(i): b for i, b in enumerate(OTHER)}).encode() + base64.b64encode(OTHER),
     'seed bytes 15 in a row': SEED[20:35] + b'.' + SEED[0:15].hex().encode(),
     'seed byte values 11 in a row': json.dumps(list(SEED[20:31])).encode(),
+    'three words spread out': ''.join(f'line {i}: {w}\n' for i, w in enumerate(WORDS[4:7])).encode(),
+    'four words too far apart': (' ' * 300).join(WORDS[4:8]).encode(),
+    'four words out of order, spread out': ' then '.join([WORDS[5], WORDS[4], WORDS[6], WORDS[7]]).encode(),
 }
 
 
@@ -146,6 +155,29 @@ class PhraseScanTest(unittest.TestCase):
             self.assertEqual(self.scan(tree).returncode, 2)
         finally:
             os.chmod(leak, 0o600)
+
+    def test_an_unreadable_directory_fails_the_scan(self):
+        tree = os.path.join(self.dir.name, 'tree')
+        os.makedirs(os.path.join(tree, 'locked'))
+        self.path('tree/clean', b'x')
+        self.path('tree/locked/leak', PHRASE)
+        os.chmod(os.path.join(tree, 'locked'), 0)
+        try:
+            self.assertEqual(self.scan(tree).returncode, 2)
+        finally:
+            os.chmod(os.path.join(tree, 'locked'), 0o700)
+
+    def test_a_linked_directory_is_scanned(self):
+        os.makedirs(os.path.join(self.dir.name, 'tree'))
+        os.makedirs(os.path.join(self.dir.name, 'elsewhere'))
+        self.path('tree/clean', b'x')
+        self.path('elsewhere/leak', PHRASE)
+        os.symlink(os.path.join(self.dir.name, 'elsewhere'), os.path.join(self.dir.name, 'tree', 'link'))
+        os.symlink(os.path.join(self.dir.name, 'tree'), os.path.join(self.dir.name, 'tree', 'loop'))
+        self.assertEqual(self.scan(os.path.join(self.dir.name, 'tree')).returncode, 1)
+
+    def test_an_empty_file_given_as_a_path_fails(self):
+        self.assertEqual(self.scan(self.path('empty-log', b'')).returncode, 2)
 
     def test_a_fifo_is_skipped_rather_than_read(self):
         tree = os.path.join(self.dir.name, 'tree')

@@ -1,10 +1,12 @@
 import XCTest
 
 /// Walks the paths that handle the recovery phrase in an unfunded wallet: create and back up, a
-/// request that reaches the prover, deriving the Cardano address, showing the phrase again, a
-/// rejected and a successful import, and a relaunch. Paths that need funds are not walked.
-/// scripts/ui-test.sh then searches the system log and the app's files for the phrase and its
-/// seed, and fails the run if either holds them.
+/// first sync, a DUST registration (with no NIGHT it stops before anything is proved), deriving
+/// the Cardano address, showing the phrase again, a rejected and a successful import, and a
+/// relaunch. Paths that need funds, and so send keys to the prover, are not walked.
+/// scripts/ui-test.sh then searches the system log, a debug-level log stream and the app's files
+/// for the phrase, its seed and its entropy (see scripts/phrase-scan.py), and fails the run if
+/// any holds them.
 ///
 /// The phrase is written to $MOTH_CONTROL/phrase for that scan; the script deletes it afterwards.
 /// XCTest echoes the first words it types into the test output, so the wallet is one created for
@@ -34,12 +36,12 @@ final class RecoveryPhraseLeakTests: XCTestCase {
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.navigationBars["Moth"].waitForExistence(timeout: 120), "unlocked")
 
-        // Use the seed: sync, then a request that reaches the prover.
+        // Use the keys: sync, then ask to register for DUST, which stops early with no NIGHT.
         app.buttons["Generate DUST from NIGHT"].tap()
         let register = app.buttons["Register NIGHT for DUST"]
         XCTAssertTrue(register.waitForEnabled(timeout: 180), "synced")
         register.tap()
-        XCTAssertTrue(app.staticTexts["This account has no NIGHT to register."].waitForExistence(timeout: 60), "prover answered")
+        XCTAssertTrue(app.staticTexts["This account has no NIGHT to register."].waitForExistence(timeout: 60), "registration answered")
         app.alerts.buttons["OK"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
 

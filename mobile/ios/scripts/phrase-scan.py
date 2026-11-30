@@ -10,9 +10,10 @@ not pass. The English wordlist comes from @scure/bip39 in the repo's node_module
 Rather than list every way the words or seed could be stored, each file is normalised and the
 normalised forms are searched:
 - the phrase: 3 or more consecutive words in order, with any short run of non-letters between them
-  (spaces, JSON quotes and commas, indents), in any case;
-- the seed and the entropy: any 16 bytes of either in a row, as raw bytes or as hex with any
-  separators (aa:bb, "aa";"bb", 0xaa, 0xbb), or any 12 of their byte values in a row among the
+  (spaces, JSON quotes and commas, indents), in any case; or 4 consecutive words in order as whole
+  words with up to 240 bytes of anything between each (one word per log line, {"w": word} objects);
+- the seed and the entropy: any 16 bytes of either in a row, as raw bytes or as hex whose
+  separators hold no hex digits (aa:bb, "aa";"bb", 0xaa, 0xbb, \xaa), or any 12 of their byte values in a row among the
   file's numbers (signed or not), consecutive (a JSON or Swift array) or every other number (an
   index-keyed object such as JSON.stringify of a Uint8Array gives);
 - base64 and hex: every run that looks like either, including base64 wrapped across lines, is
@@ -20,8 +21,10 @@ normalised forms are searched:
   all of these ways, so base64 of a JSON word list or the phrase as hex is found;
 - UTF-16: the even and the odd bytes of each file are searched again in all of the above ways, which
   turns UTF-16 text of either byte order (WebKit's localStorage values, for one) into plain text.
-Compressed and encrypted data, plists in binary or XML form, UTF-32, and files that are not regular
-files are not looked into. A file that cannot be read is a scan error.
+Not looked into: compressed and encrypted data, plists in binary or XML form, UTF-32, words with
+nothing between them or out of order, and keys derived from the seed. Files that are not regular
+files are skipped. A file or directory that cannot be read, or an empty file given as a PATH, is a
+scan error. Symbolic links to directories are followed.
 
 """
 import base64, hashlib, os, re, stat, sys
@@ -29,6 +32,7 @@ import base64, hashlib, os, re, stat, sys
 WINDOW = 16  # secret bytes in a row that count as a leak, as bytes or hex
 NUMBERS = 12  # secret byte values in a row that count as a leak, among a file's numbers
 DEPTH = 2  # how many layers of base64 or hex to decode
+SPREAD = 240  # bytes from one word to the next for words spread out, as one per log line
 WORDLIST = os.path.join('node_modules', '@scure', 'bip39', 'wordlists', 'english.js')
 
 
@@ -69,6 +73,8 @@ class Scanner:
         triples = [words[i:i + 3] for i in range(len(words) - 2)]
         # Matched against the data lowercased, so text in any case is found.
         self.text = {'3 consecutive words': re.compile(b'|'.join(sep.join(re.escape(w.encode()) for w in t) for t in triples))}
+        self.words = {w.encode() for w in words}
+        self.quads = {tuple(w.encode() for w in words[i:i + 4]) for i in range(len(words) - 3)}
         self.hex = {}  # matched against the data's hex digits alone, whatever separates them
         self.exact = {}  # matched against the data as it is
         self.runs = {}
@@ -87,6 +93,8 @@ class Scanner:
                 found |= {f'{name} as UTF-16' for name in self.kinds(half, depth, narrowed=True)}
         lower = data.lower()
         found |= {name for name, pattern in self.text.items() if pattern.search(lower)}
+        if self.spread_out(lower):
+            found.add('4 consecutive words, spread out')
         found |= {name for name, pattern in self.exact.items() if pattern.search(data)}
         digits = re.sub(rb'[^0-9a-f]', b'', re.sub(rb'0x', b'', lower))
         found |= {name for name, pattern in self.hex.items() if pattern.search(digits)}
@@ -95,6 +103,16 @@ class Scanner:
             for kind, decoded in decodings(data):
                 found |= {f'{name} in {kind}' for name in self.kinds(decoded, depth + 1, narrowed)}
         return found
+
+    def spread_out(self, lower):
+        """Whether 4 consecutive phrase words appear in order as whole words, each within SPREAD
+        bytes of the last, whatever lies between (one word per log line, say)."""
+        hits = [(m.start(), m.group()) for m in re.finditer(rb'[a-z]+', lower) if m.group() in self.words]
+        for i in range(len(hits) - 3):
+            run = hits[i:i + 4]
+            if tuple(w for _, w in run) in self.quads and all(b[0] - a[0] <= SPREAD for a, b in zip(run, run[1:])):
+                return True
+        return False
 
     def in_numbers(self, data):
         """Which secrets' byte values appear in a row among the data's numbers, read as bytes."""
@@ -131,13 +149,30 @@ def decodings(data):
                 yield 'base64', base64.b64decode(part)
 
 
+def walk(root, unread):
+    """Every file under `root`, following links to directories once each. A directory that cannot
+    be listed goes to `unread`."""
+    seen = set()
+    for directory, subdirectories, files in os.walk(root, onerror=lambda error: unread.append(error.filename),
+                                                    followlinks=True):
+        real = os.path.realpath(directory)
+        if real in seen:
+            subdirectories[:] = []
+            continue
+        seen.add(real)
+        yield from (os.path.join(directory, f) for f in files)
+
+
 def main():
     phrase_file, *roots = sys.argv[1:]
     scanner = Scanner(open(phrase_file).read().split(), wordlist())
 
     hits, scanned, empty, unread = [], 0, [], []
     for root in roots:
-        paths = [root] if os.path.isfile(root) else [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
+        if os.path.isfile(root):
+            paths = [root] if os.path.getsize(root) else []
+        else:
+            paths = list(walk(root, unread))
         count = 0
         for path in paths:
             try:

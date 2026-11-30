@@ -19,6 +19,10 @@ case ${SUITE:-full} in
   *) echo "SUITE must be smoke or full, not '$SUITE'" >&2; exit 1 ;;
 esac
 CLASSES=${TESTS:-$CLASSES}
+# A misspelt class would run nothing and fail later for a reason that hides the typo.
+for class in $CLASSES; do
+  [ -f "MothUITests/$class.swift" ] || { echo "error: no test class $class (MothUITests/$class.swift)" >&2; exit 1; }
+done
 
 # Moth's prover listens on 127.0.0.1:6300 in the simulator, which shares the Mac's loopback. Another
 # server there (a local devnet's proof server, say) would answer the isolation probes instead.
