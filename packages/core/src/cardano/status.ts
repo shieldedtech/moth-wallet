@@ -107,12 +107,14 @@ export async function readCardanoDustStatus(
   // "usable now".
   //
   // `finality` stays null only when the registration transaction is not in a
-  // block yet or Blockfrost cannot answer — genuinely unknown, which callers
+  // block yet or the chain index cannot answer — genuinely unknown, which callers
   // must not render as elapsed.
   let finality: FinalityCountdown | null = null;
   if (registration) {
     const confirmedAt = await fetchTxBlockTime(session.config, registration.utxo.txHash);
-    if (confirmedAt !== null) finality = finalityCountdown(confirmedAt);
+    if (confirmedAt !== null) {
+      finality = finalityCountdown(confirmedAt, Date.now(), session.config.finalitySeconds);
+    }
   }
 
   return {

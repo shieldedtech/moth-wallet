@@ -1,4 +1,5 @@
 import type { Script } from '@lucid-evolution/lucid';
+import { InvalidInputError, WalletError } from '../types/errors.js';
 import * as mainnetData from './blueprint-data-mainnet.js';
 import * as testnetData from './blueprint-data-testnet.js';
 import type { CardanoNetwork, CardanoNetworkConfig } from './network.js';
@@ -24,19 +25,104 @@ function deployment(data: BlueprintData): CnightGeneratesDustDeployment {
 }
 
 /**
- * The deployment the Midnight bridge watches on each Cardano network.
+ * The deployment the Midnight bridge watches on each public Cardano network.
  *
  * The validator compiles the cNIGHT policy in, so mainnet has its own bytes.
  * Preview and Preprod share the dummy cNIGHT token and therefore one script.
+ * `Custom` has none bundled: local-env compiles its contracts on every start,
+ * so they come from its blueprint (see `parseCardanoBlueprint`).
  */
-export const CNIGHT_GENERATES_DUST: Readonly<Record<CardanoNetwork, CnightGeneratesDustDeployment>> = {
+export const CNIGHT_GENERATES_DUST: Readonly<
+  Record<Exclude<CardanoNetwork, 'Custom'>, CnightGeneratesDustDeployment>
+> = {
   Mainnet: deployment(mainnetData),
   Preprod: deployment(testnetData),
   Preview: deployment(testnetData),
 };
 
+/** The validator's title in a contracts blueprint. */
+export const CNIGHT_GENERATES_DUST_TITLE = 'cnight_generates_dust.cnight_generates_dust.else';
+
 export function cnightGeneratesDust(config: CardanoNetworkConfig): CnightGeneratesDustDeployment {
+  if (config.network === 'Custom') return blueprintValidator(config, CNIGHT_GENERATES_DUST_TITLE);
   return CNIGHT_GENERATES_DUST[config.network];
+}
+
+/** One compiled validator of a blueprint, its hash checked against its bytes. */
+export interface BlueprintValidator {
+  readonly title: string;
+  readonly script: Script;
+  readonly hash: string;
+}
+
+/**
+ * A deployment's compiled contracts: the `plutus.json` Aiken writes, which
+ * local-env keeps at `runtime-values/plutus-local.json`. Only validators with
+ * compiled code are kept, keyed by title.
+ */
+export interface CardanoBlueprint {
+  readonly validators: Readonly<Record<string, BlueprintValidator>>;
+}
+
+export class ContractUnavailableError extends WalletError {
+  constructor(message: string) {
+    super('INVALID_INPUT', message);
+    this.name = 'ContractUnavailableError';
+  }
+}
+
+/**
+ * Parse a contracts blueprint, refusing one whose declared hash does not match
+ * its compiled code: a mismatch means a mangled file, and a script attached
+ * under the wrong hash fails deep inside the node instead of here.
+ */
+export async function parseCardanoBlueprint(text: string): Promise<CardanoBlueprint> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new InvalidInputError(`The contracts blueprint is not JSON: ${(err as Error).message}`);
+  }
+  const blueprint = parsed as {
+    preamble?: { plutusVersion?: unknown };
+    validators?: unknown;
+  };
+  if (!Array.isArray(blueprint.validators)) {
+    throw new InvalidInputError('The contracts blueprint has no `validators` list.');
+  }
+  if (blueprint.preamble?.plutusVersion !== 'v3') {
+    throw new InvalidInputError(
+      `The contracts blueprint is Plutus ${String(blueprint.preamble?.plutusVersion)}; moth needs v3.`,
+    );
+  }
+  const { validatorToScriptHash } = await import('@lucid-evolution/lucid');
+  const validators: Record<string, BlueprintValidator> = {};
+  for (const entry of blueprint.validators as Array<Record<string, unknown>>) {
+    const { title, compiledCode, hash } = entry;
+    if (typeof title !== 'string' || typeof compiledCode !== 'string' || typeof hash !== 'string') {
+      continue;
+    }
+    const script: Script = { type: 'PlutusV3', script: compiledCode };
+    if (validatorToScriptHash(script) !== hash) {
+      throw new InvalidInputError(`The contracts blueprint's ${title} does not hash to its declared ${hash}.`);
+    }
+    validators[title] = { title, script, hash };
+  }
+  return { validators };
+}
+
+/** A validator of the network's blueprint, or a clear error when there is none. */
+export function blueprintValidator(config: CardanoNetworkConfig, title: string): BlueprintValidator {
+  if (!config.blueprint) {
+    throw new ContractUnavailableError(
+      `Cardano ${config.network} has no bundled contracts. Point moth at the deployment's `
+        + 'blueprint: `moth config set cardano-blueprint <path>` or MOTH_CARDANO_BLUEPRINT '
+        + '(local-env writes runtime-values/plutus-local.json).',
+    );
+  }
+  const validator = config.blueprint.validators[title];
+  if (!validator) throw new ContractUnavailableError(`The contracts blueprint has no ${title}.`);
+  return validator;
 }
 
 /**

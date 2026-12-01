@@ -1,4 +1,4 @@
-import type { CardanoNetworkConfig } from './network.js';
+import { usesKupmios, type CardanoNetworkConfig } from './network.js';
 
 /**
  * How long after a Cardano registration confirms before Midnight will act on it.
@@ -21,12 +21,14 @@ export const CNIGHT_FINALITY_SECONDS = 43_200;
  * wrong for a registration made from the dApp or the CLI.
  *
  * Returns null when the transaction is submitted but not yet in a block, or
- * when Blockfrost cannot answer — the caller shows "pending", not a wrong time.
+ * when the chain index cannot answer — the caller shows "pending", not a wrong
+ * time.
  */
 export async function fetchTxBlockTime(
   config: CardanoNetworkConfig,
   txHash: string,
 ): Promise<number | null> {
+  if (usesKupmios(config)) return fetchKupoTxBlockTime(config, config.kupoUrl, txHash);
   if (!config.blockfrostProjectId) return null;
   try {
     const response = await fetch(`${config.blockfrostUrl}/txs/${txHash}`, {
@@ -52,8 +54,37 @@ export interface FinalityCountdown {
   readonly elapsed: boolean;
 }
 
-export function finalityCountdown(confirmedAt: number, now = Date.now()): FinalityCountdown {
-  const generatingFrom = confirmedAt + CNIGHT_FINALITY_SECONDS;
+/**
+ * Kupo knows a transaction by its outputs: the slot of the block that created
+ * them. Converting it needs the network's slot config, which a `Custom` network
+ * has only once a session has loaded it (see `loadCustomSlotConfig`).
+ */
+async function fetchKupoTxBlockTime(
+  config: CardanoNetworkConfig,
+  kupoUrl: string,
+  txHash: string,
+): Promise<number | null> {
+  try {
+    const response = await fetch(`${kupoUrl}/matches/*@${txHash}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as Array<{ created_at?: { slot_no?: unknown } }>;
+    const slot = body[0]?.created_at?.slot_no;
+    if (typeof slot !== 'number') return null;
+    const { slotToUnixTime } = await import('@lucid-evolution/lucid');
+    return Math.floor(slotToUnixTime(config.network, slot) / 1000);
+  } catch {
+    return null;
+  }
+}
+
+export function finalityCountdown(
+  confirmedAt: number,
+  now = Date.now(),
+  finalitySeconds = CNIGHT_FINALITY_SECONDS,
+): FinalityCountdown {
+  const generatingFrom = confirmedAt + finalitySeconds;
   const secondsRemaining = Math.max(0, generatingFrom - Math.floor(now / 1000));
   return {
     confirmedAt,

@@ -20,6 +20,8 @@ export interface CardanoSettingsView {
    */
   readonly effectiveNetwork: string | null;
   readonly blockfrostProjectIdSet: boolean;
+  /** local-env's devnet is read through Kupo and Ogmios, which need no project id. */
+  readonly readsThroughKupmios?: boolean;
 }
 
 export interface CardanoSettingsPatch {
@@ -265,9 +267,13 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
                     </Text>
                   )}
                   {!editing && row.kind === 'blockfrost' && (
-                    <Text color={cardano?.blockfrostProjectIdSet ? undefined : 'yellow'} dimColor={cardano?.blockfrostProjectIdSet}>
-                      {cardano?.blockfrostProjectIdSet ? 'set' : 'not set — required to read Cardano'}
-                    </Text>
+                    cardano?.readsThroughKupmios ? (
+                      <Text dimColor>not needed — read through Kupo and Ogmios</Text>
+                    ) : (
+                      <Text color={cardano?.blockfrostProjectIdSet ? undefined : 'yellow'} dimColor={cardano?.blockfrostProjectIdSet}>
+                        {cardano?.blockfrostProjectIdSet ? 'set' : 'not set — required to read Cardano'}
+                      </Text>
+                    )
                   )}
                 </Box>
                 {editing && (

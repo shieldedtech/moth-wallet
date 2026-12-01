@@ -1,6 +1,6 @@
-import type { LucidEvolution } from '@lucid-evolution/lucid';
+import type { LucidEvolution, ProtocolParameters } from '@lucid-evolution/lucid';
 import { InvalidInputError, NetworkError, WalletError } from '../types/errors.js';
-import type { CardanoNetworkConfig } from './network.js';
+import { usesKupmios, type CardanoNetworkConfig } from './network.js';
 
 /**
  * Default account index in the CIP-1852 path
@@ -91,8 +91,9 @@ export interface CardanoSession {
 }
 
 /**
- * Open a Lucid session against Blockfrost with the wallet selected, run `fn`,
- * and tear the session down.
+ * Open a Lucid session with the wallet selected, run `fn`, and tear the session
+ * down. The chain is read through Kupo and Ogmios when the network has them
+ * (local-env), and through Blockfrost otherwise.
  *
  * The mnemonic is handed to Lucid and otherwise not retained here. Callers own
  * the string they pass in and should scrub their own copy — a JS string cannot
@@ -104,22 +105,38 @@ export async function withCardanoSession<T>(
   fn: (session: CardanoSession) => Promise<T>,
   accountIndex: number = DEFAULT_CARDANO_ACCOUNT_INDEX,
 ): Promise<T> {
-  if (!config.blockfrostProjectId) throw new BlockfrostKeyMissingError();
+  const kupmios = usesKupmios(config);
+  if (!kupmios && !config.blockfrostProjectId) throw new BlockfrostKeyMissingError();
 
-  const { Lucid, Blockfrost } = await import('@lucid-evolution/lucid');
+  const { Lucid, Blockfrost, Kupmios } = await import('@lucid-evolution/lucid');
   const addresses = await deriveCardanoAddresses(mnemonic, config, accountIndex);
 
   let lucid: LucidEvolution;
-  try {
-    lucid = await Lucid(
-      new Blockfrost(config.blockfrostUrl, config.blockfrostProjectId),
-      config.network,
-    );
-  } catch (err) {
-    throw new NetworkError(
-      `Could not reach Blockfrost at ${config.blockfrostUrl}. Check the URL and project id.`,
-      err,
-    );
+  if (kupmios) {
+    if (config.network === 'Custom') await loadCustomSlotConfig(config.ogmiosUrl);
+    try {
+      // Preset, so Lucid never asks Kupmios: see ogmiosProtocolParameters.
+      lucid = await Lucid(new Kupmios(config.kupoUrl, config.ogmiosUrl), config.network, {
+        presetProtocolParameters: await ogmiosProtocolParameters(config.ogmiosUrl),
+      });
+    } catch (err) {
+      throw new NetworkError(
+        `Could not reach Kupo at ${config.kupoUrl} or Ogmios at ${config.ogmiosUrl}.`,
+        err,
+      );
+    }
+  } else {
+    try {
+      lucid = await Lucid(
+        new Blockfrost(config.blockfrostUrl!, config.blockfrostProjectId),
+        config.network,
+      );
+    } catch (err) {
+      throw new NetworkError(
+        `Could not reach Blockfrost at ${config.blockfrostUrl}. Check the URL and project id.`,
+        err,
+      );
+    }
   }
 
   // Must match the index the addresses above were derived at, or the session
@@ -130,4 +147,117 @@ export async function withCardanoSession<T>(
   });
 
   return fn({ lucid, addresses, config });
+}
+
+/** One JSON-RPC call to Ogmios over HTTP. */
+async function ogmios<T>(ogmiosUrl: string, method: string): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(ogmiosUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    throw new NetworkError(`Could not reach Ogmios at ${ogmiosUrl}.`, err);
+  }
+  const body = (await response.json().catch(() => null)) as { result?: T } | null;
+  if (!response.ok || body?.result === undefined) {
+    throw new NetworkError(`Ogmios at ${ogmiosUrl} could not answer ${method}.`);
+  }
+  return body.result;
+}
+
+interface EraSummary {
+  readonly start: { readonly time: { readonly seconds: number }; readonly slot: number };
+  readonly parameters: { readonly slotLength: { readonly milliseconds: number } };
+}
+
+/**
+ * Lucid's slot config for the `Custom` network, read from the devnet itself.
+ *
+ * Lucid ships it zeroed, and converts every validity bound with it, so without
+ * this a time-bounded transaction would name slots in 1970. A devnet restarts
+ * with a new system start, so it is read per session, never cached. The current
+ * era's start is the anchor: earlier eras may have had other slot lengths.
+ */
+export async function loadCustomSlotConfig(ogmiosUrl: string): Promise<void> {
+  const [startTime, eras] = await Promise.all([
+    ogmios<string>(ogmiosUrl, 'queryNetwork/startTime'),
+    ogmios<EraSummary[]>(ogmiosUrl, 'queryLedgerState/eraSummaries'),
+  ]);
+  const current = eras.at(-1);
+  const systemStart = Date.parse(startTime);
+  if (!current || Number.isNaN(systemStart)) {
+    throw new NetworkError(`Ogmios at ${ogmiosUrl} returned no usable era summary.`);
+  }
+  const { SLOT_CONFIG_NETWORK } = await import('@lucid-evolution/lucid');
+  SLOT_CONFIG_NETWORK.Custom = {
+    zeroTime: systemStart + current.start.time.seconds * 1000,
+    zeroSlot: current.start.slot,
+    slotLength: current.parameters.slotLength.milliseconds,
+  };
+}
+
+/** An Ogmios rational, "577/10000", as a number. */
+function ratio(value: string): number {
+  const [numerator, denominator = 1] = value.split('/').map(Number);
+  const result = numerator! / denominator;
+  if (!Number.isFinite(result)) throw new NetworkError(`Ogmios returned an unreadable ratio "${value}".`);
+  return result;
+}
+
+interface OgmiosProtocolParameters {
+  readonly minFeeCoefficient: number;
+  readonly minFeeConstant: { readonly ada: { readonly lovelace: number } };
+  readonly maxTransactionSize: { readonly bytes: number };
+  readonly maxValueSize: { readonly bytes: number };
+  readonly stakeCredentialDeposit: { readonly ada: { readonly lovelace: number } };
+  readonly stakePoolDeposit: { readonly ada: { readonly lovelace: number } };
+  readonly delegateRepresentativeDeposit: { readonly ada: { readonly lovelace: number } };
+  readonly governanceActionDeposit: { readonly ada: { readonly lovelace: number } };
+  readonly scriptExecutionPrices: { readonly memory: string; readonly cpu: string };
+  readonly maxExecutionUnitsPerTransaction: { readonly memory: number; readonly cpu: number };
+  readonly minUtxoDepositCoefficient: number;
+  readonly collateralPercentage: number;
+  readonly maxCollateralInputs: number;
+  readonly minFeeReferenceScripts: { readonly base: number };
+  readonly plutusCostModels: Readonly<Record<'plutus:v1' | 'plutus:v2' | 'plutus:v3', number[]>>;
+}
+
+/**
+ * The protocol parameters, read from Ogmios and converted the way Lucid's
+ * Kupmios provider converts them.
+ *
+ * Lucid's own read fails against Ogmios v7, which local-env runs: Lucid
+ * validates the response against the v6 schema, which has
+ * `maxReferenceScriptsSize` where v7 has `maxReferenceScriptsSizePerTransaction`,
+ * and refuses the whole answer for a field it never uses.
+ */
+export async function ogmiosProtocolParameters(ogmiosUrl: string): Promise<ProtocolParameters> {
+  const p = await ogmios<OgmiosProtocolParameters>(ogmiosUrl, 'queryLedgerState/protocolParameters');
+  return {
+    minFeeA: p.minFeeCoefficient,
+    minFeeB: p.minFeeConstant.ada.lovelace,
+    maxTxSize: p.maxTransactionSize.bytes,
+    maxValSize: p.maxValueSize.bytes,
+    keyDeposit: BigInt(p.stakeCredentialDeposit.ada.lovelace),
+    poolDeposit: BigInt(p.stakePoolDeposit.ada.lovelace),
+    drepDeposit: BigInt(p.delegateRepresentativeDeposit.ada.lovelace),
+    govActionDeposit: BigInt(p.governanceActionDeposit.ada.lovelace),
+    priceMem: ratio(p.scriptExecutionPrices.memory),
+    priceStep: ratio(p.scriptExecutionPrices.cpu),
+    maxTxExMem: BigInt(p.maxExecutionUnitsPerTransaction.memory),
+    maxTxExSteps: BigInt(p.maxExecutionUnitsPerTransaction.cpu),
+    coinsPerUtxoByte: BigInt(p.minUtxoDepositCoefficient),
+    collateralPercentage: p.collateralPercentage,
+    maxCollateralInputs: p.maxCollateralInputs,
+    minFeeRefScriptCostPerByte: p.minFeeReferenceScripts.base,
+    costModels: {
+      PlutusV1: [...p.plutusCostModels['plutus:v1']],
+      PlutusV2: [...p.plutusCostModels['plutus:v2']],
+      PlutusV3: [...p.plutusCostModels['plutus:v3']],
+    },
+  };
 }

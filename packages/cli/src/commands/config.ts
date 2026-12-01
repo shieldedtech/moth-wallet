@@ -11,6 +11,9 @@ const ALLOWED_KEYS = [
   // No 'cardano-network': the Cardano network is derived from the Midnight
   // one, because a mismatched pair registers on a chain the other never reads.
   'blockfrost-url', 'blockfrost-project-id', 'cnight-policy-id', 'cnight-asset-name',
+  // local-env's devnet only: its Kupo and Ogmios, and the path of the contracts
+  // blueprint it compiles on every start (runtime-values/plutus-local.json).
+  'kupo-url', 'ogmios-url', 'cardano-blueprint',
 ];
 
 /** Keys whose value `config get` must not print. */

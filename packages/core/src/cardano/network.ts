@@ -1,19 +1,25 @@
 import { validateNetworkUrl } from '../types/network.js';
+import type { CardanoBlueprint } from './blueprint.js';
 
 /**
  * Cardano networks the cNIGHT contracts are deployed to. These are Lucid's own
  * network names, spelled exactly as Lucid expects them, so the value can be
  * handed straight to `Lucid(...)` without a translation table.
+ *
+ * `Custom` is the private Cardano devnet of midnight-node's local-env, paired
+ * with Midnight `local`. Lucid has no slot config for it until a session reads
+ * one from Ogmios (see session.ts).
  */
-export type CardanoNetwork = 'Mainnet' | 'Preprod' | 'Preview';
+export type CardanoNetwork = 'Mainnet' | 'Preprod' | 'Preview' | 'Custom';
 
-export const CARDANO_NETWORKS: readonly CardanoNetwork[] = ['Mainnet', 'Preprod', 'Preview'];
+export const CARDANO_NETWORKS: readonly CardanoNetwork[] = ['Mainnet', 'Preprod', 'Preview', 'Custom'];
 
 export interface CardanoNetworkConfig {
   readonly network: CardanoNetwork;
   /** Cardano's own network id: 1 for mainnet, 0 for every testnet. */
   readonly networkId: 0 | 1;
-  readonly blockfrostUrl: string;
+  /** Absent on a network read through Kupo and Ogmios instead. */
+  readonly blockfrostUrl?: string;
   /**
    * Blockfrost project id. Optional in the type because address and policy
    * derivation are pure and need no API at all — only the paths that actually
@@ -21,12 +27,40 @@ export interface CardanoNetworkConfig {
    * SECRET — never log it, never include it in diagnostics.
    */
   readonly blockfrostProjectId?: string;
+  /**
+   * Kupo and Ogmios URLs. When both are set, the chain is read and transactions
+   * are submitted through them (Lucid's Kupmios provider), and no Blockfrost
+   * project id is needed.
+   */
+  readonly kupoUrl?: string;
+  readonly ogmiosUrl?: string;
   /** cNIGHT minting policy id (hex). */
   readonly cnightPolicyId: string;
   /** cNIGHT asset name, hex-encoded. Empty on the testnet dummy token. */
   readonly cnightAssetName: string;
-  readonly explorerUrl: string;
+  /** No public explorer indexes a private devnet. */
+  readonly explorerUrl?: string;
+  /**
+   * Seconds from a transaction's block until Cardano can no longer roll it
+   * back, which is when Midnight observes it: k / f slots.
+   */
+  readonly finalitySeconds: number;
+  /**
+   * The deployment's compiled contracts, for a network whose scripts are not
+   * bundled (local-env compiles its own on every start). See blueprint.ts.
+   */
+  readonly blueprint?: CardanoBlueprint;
 }
+
+/** Whether this network is read through Kupo and Ogmios rather than Blockfrost. */
+export function usesKupmios(
+  config: CardanoNetworkConfig,
+): config is CardanoNetworkConfig & { readonly kupoUrl: string; readonly ogmiosUrl: string } {
+  return Boolean(config.kupoUrl && config.ogmiosUrl);
+}
+
+/** Cardano's public networks: k = 2160 blocks at f = 1/20, about 12 hours. */
+const CARDANO_PUBLIC_FINALITY_SECONDS = 43_200;
 
 /**
  * Per-network defaults, mirroring the cNIGHT-to-DUST dApp's deployment config.
@@ -39,7 +73,10 @@ export interface CardanoNetworkConfig {
  * All of it is overridable — see `resolveCardanoNetwork` — because a redeploy
  * moves the policy id and a wallet release should not be what gates catching up.
  */
-const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostProjectId'>> = {
+const DEFAULTS: Record<
+  CardanoNetwork,
+  Omit<CardanoNetworkConfig, 'blockfrostProjectId' | 'blueprint'>
+> = {
   Mainnet: {
     network: 'Mainnet',
     networkId: 1,
@@ -47,6 +84,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
     cnightPolicyId: '0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa',
     cnightAssetName: '4e49474854',
     explorerUrl: 'https://cexplorer.io',
+    finalitySeconds: CARDANO_PUBLIC_FINALITY_SECONDS,
   },
   Preprod: {
     network: 'Preprod',
@@ -55,6 +93,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preprod.cexplorer.io',
+    finalitySeconds: CARDANO_PUBLIC_FINALITY_SECONDS,
   },
   Preview: {
     network: 'Preview',
@@ -63,6 +102,19 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preview.cexplorer.io',
+    finalitySeconds: CARDANO_PUBLIC_FINALITY_SECONDS,
+  },
+  // midnight-node's local-env: the ports its docker-compose publishes, and the
+  // token res/local/cnight-config.json tells the node to observe. Its devnet has
+  // k = 5, f = 1 and one-second slots.
+  Custom: {
+    network: 'Custom',
+    networkId: 0,
+    kupoUrl: 'http://localhost:1442',
+    ogmiosUrl: 'http://localhost:1337',
+    cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
+    cnightAssetName: '4e49474854',
+    finalitySeconds: 5,
   },
 };
 
@@ -86,6 +138,7 @@ export function cardanoNetworkFor(midnightNetworkId: string): CardanoNetwork | n
     case 'mainnet': return 'Mainnet';
     case 'preprod': return 'Preprod';
     case 'preview': return 'Preview';
+    case 'local': return 'Custom';
     default: return null;
   }
 }
@@ -95,7 +148,7 @@ export class CardanoNetworkUnavailableError extends Error {
   constructor(midnightNetworkId: string) {
     super(
       `There is no Cardano network paired with Midnight ${midnightNetworkId}. `
-        + 'cNIGHT lives on Cardano mainnet, preprod and preview only.',
+        + 'cNIGHT lives on Cardano mainnet, preprod and preview, and on local-env\'s devnet.',
     );
     this.name = 'CardanoNetworkUnavailableError';
   }
@@ -108,8 +161,12 @@ export class CardanoNetworkUnavailableError extends Error {
 export interface CardanoNetworkOverrides {
   readonly blockfrostUrl?: string;
   readonly blockfrostProjectId?: string;
+  readonly kupoUrl?: string;
+  readonly ogmiosUrl?: string;
   readonly cnightPolicyId?: string;
   readonly cnightAssetName?: string;
+  /** Accepted only for `Custom`: see blueprint.ts on why a public network's scripts are pinned. */
+  readonly blueprint?: CardanoBlueprint;
 }
 
 function assertHex(value: string, label: string): void {
@@ -134,7 +191,22 @@ export function resolveCardanoNetwork(
   const base = DEFAULTS[network];
 
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
-  validateNetworkUrl(blockfrostUrl, 'Blockfrost URL');
+  if (blockfrostUrl !== undefined) validateNetworkUrl(blockfrostUrl, 'Blockfrost URL');
+  const kupoUrl = overrides.kupoUrl ?? base.kupoUrl;
+  if (kupoUrl !== undefined) validateNetworkUrl(kupoUrl, 'Kupo URL');
+  const ogmiosUrl = overrides.ogmiosUrl ?? base.ogmiosUrl;
+  if (ogmiosUrl !== undefined) validateNetworkUrl(ogmiosUrl, 'Ogmios URL');
+  if (Boolean(kupoUrl) !== Boolean(ogmiosUrl)) {
+    throw new Error('Kupo and Ogmios URLs go together: set both or neither.');
+  }
+  if (!blockfrostUrl && !kupoUrl) {
+    throw new Error(`No way to reach Cardano ${network}: set a Blockfrost URL or Kupo and Ogmios URLs.`);
+  }
+  if (overrides.blueprint && network !== 'Custom') {
+    throw new Error(
+      `A contract blueprint is accepted only for local-env's devnet; ${network} uses the scripts the bridge watches.`,
+    );
+  }
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;
   assertHex(cnightPolicyId, 'cNIGHT policy id');
@@ -147,10 +219,12 @@ export function resolveCardanoNetwork(
 
   return {
     ...base,
-    blockfrostUrl,
+    ...(blockfrostUrl ? { blockfrostUrl } : {}),
+    ...(kupoUrl && ogmiosUrl ? { kupoUrl, ogmiosUrl } : {}),
     cnightPolicyId,
     cnightAssetName,
     ...(overrides.blockfrostProjectId ? { blockfrostProjectId: overrides.blockfrostProjectId } : {}),
+    ...(overrides.blueprint ? { blueprint: overrides.blueprint } : {}),
   };
 }
 
@@ -159,10 +233,10 @@ export function cnightUnit(config: CardanoNetworkConfig): string {
   return config.cnightPolicyId + config.cnightAssetName;
 }
 
-export function explorerTxUrl(config: CardanoNetworkConfig, txHash: string): string {
-  return `${config.explorerUrl}/tx/${txHash}`;
+export function explorerTxUrl(config: CardanoNetworkConfig, txHash: string): string | undefined {
+  return config.explorerUrl && `${config.explorerUrl}/tx/${txHash}`;
 }
 
-export function explorerAddressUrl(config: CardanoNetworkConfig, address: string): string {
-  return `${config.explorerUrl}/addr/${address}`;
+export function explorerAddressUrl(config: CardanoNetworkConfig, address: string): string | undefined {
+  return config.explorerUrl && `${config.explorerUrl}/addr/${address}`;
 }

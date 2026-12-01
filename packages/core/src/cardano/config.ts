@@ -1,4 +1,6 @@
 import type { StorageAdapter } from '../storage/adapter.js';
+import { InvalidInputError } from '../types/errors.js';
+import { parseCardanoBlueprint } from './blueprint.js';
 import {
   cardanoNetworkFor,
   resolveCardanoNetwork,
@@ -23,6 +25,20 @@ export function blockfrostProjectIdEnv(cardanoNetwork: string): string {
   return `MOTH_BLOCKFROST_PROJECT_ID_${cardanoNetwork.toUpperCase()}`;
 }
 
+/** What a host may override per invocation: the network's settings, the blueprint by path. */
+export interface CardanoConfigOverrides extends Omit<CardanoNetworkOverrides, 'blueprint'> {
+  readonly blueprintPath?: string;
+}
+
+export interface CardanoConfigHost {
+  /**
+   * Reads a contracts blueprint from disk. Core has no filesystem, so a host
+   * that can read one (the CLI, the TUI, the daemon) passes this in; without
+   * it a configured blueprint path is an error rather than silently ignored.
+   */
+  readonly readTextFile?: (path: string) => Promise<string>;
+}
+
 /**
  * Precedence for every Cardano setting: explicit override (a CLI flag), then
  * environment, then stored config, then the deployment default for whichever
@@ -36,7 +52,8 @@ export function blockfrostProjectIdEnv(cardanoNetwork: string): string {
 export async function loadCardanoConfig(
   storage: Pick<StorageAdapter, 'read'>,
   midnightNetworkId: string,
-  overrides: CardanoNetworkOverrides = {},
+  overrides: CardanoConfigOverrides = {},
+  host: CardanoConfigHost = {},
 ): Promise<CardanoNetworkConfig> {
   const decoder = new TextDecoder();
   const persisted = async (key: string): Promise<string | undefined> => {
@@ -55,7 +72,39 @@ export async function loadCardanoConfig(
   // resolveCardanoNetwork is what reports that.
   const cardanoNetwork = cardanoNetworkFor(midnightNetworkId) ?? '';
 
+  // Only local-env's devnet takes a blueprint (see resolveCardanoNetwork), so a
+  // path left configured from it does not break the public networks.
+  const blueprintPath = cardanoNetwork === 'Custom'
+    ? overrides.blueprintPath
+      ?? process.env.MOTH_CARDANO_BLUEPRINT
+      ?? (await persisted('cardano-blueprint'))
+    : undefined;
+  let blueprint;
+  if (blueprintPath) {
+    if (!host.readTextFile) {
+      throw new InvalidInputError('A Cardano contracts blueprint is configured, but this host cannot read files.');
+    }
+    let text: string;
+    try {
+      text = await host.readTextFile(blueprintPath);
+    } catch (err) {
+      throw new InvalidInputError(
+        `Could not read the Cardano contracts blueprint at ${blueprintPath}: ${(err as Error).message}`,
+      );
+    }
+    blueprint = await parseCardanoBlueprint(text);
+  }
+
+  // Stored and environment Kupo/Ogmios URLs are local-env's: config keys are
+  // not per network, and one reaching preprod would read the devnet as preprod.
+  // A flag is per invocation, so it may point any network at its own Kupo.
+  const local = cardanoNetwork === 'Custom';
   return resolveCardanoNetwork(midnightNetworkId, {
+    kupoUrl: overrides.kupoUrl
+      ?? (local ? process.env.MOTH_KUPO_URL ?? (await persisted('kupo-url')) : undefined),
+    ogmiosUrl: overrides.ogmiosUrl
+      ?? (local ? process.env.MOTH_OGMIOS_URL ?? (await persisted('ogmios-url')) : undefined),
+    ...(blueprint ? { blueprint } : {}),
     blockfrostUrl:
       overrides.blockfrostUrl
       ?? process.env.MOTH_BLOCKFROST_URL

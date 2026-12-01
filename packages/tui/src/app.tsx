@@ -16,8 +16,9 @@ import {
   DustRegistrationNotYetError,
   type SendRequest,
 } from '@shieldedtech/moth-wallet';
+import { readFile } from 'node:fs/promises';
 import { loadCardanoConfig } from '@shieldedtech/moth-wallet/cardano/config';
-import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
+import { usesKupmios, type CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
 import { syncedWalletStub } from './utils/synced-wallet-stub.js';
 import { useStackNavigator } from './navigation/index.js';
 import type { CompletedOnboarding, OnComplete, OnUnlock } from './navigation/index.js';
@@ -42,6 +43,9 @@ import { useBalance } from './hooks/useBalance.js';
 import { useLogs } from './hooks/useLogs.js';
 import { useChainStatus } from './hooks/useChainStatus.js';
 import { loadSettings, saveSettings, type TuiSettings } from './settings.js';
+
+/** Lets the Cardano config read local-env's contracts blueprint from disk. */
+const CARDANO_CONFIG_HOST = { readTextFile: (path: string) => readFile(path, 'utf8') };
 
 export interface AppProps {
   walletName?: string;
@@ -113,7 +117,7 @@ export function App({ networkId: networkIdProp }: AppProps) {
   useEffect(() => {
     if (!networkConfig) return;
     let cancelled = false;
-    loadCardanoConfig(storage, networkConfig.id)
+    loadCardanoConfig(storage, networkConfig.id, {}, CARDANO_CONFIG_HOST)
       .then((cfg) => {
         if (cancelled) return;
         setCardanoConfig(cfg);
@@ -144,7 +148,9 @@ export function App({ networkId: networkIdProp }: AppProps) {
         if (patch.blockfrostProjectId !== undefined) {
           await storage.write('config/blockfrost-project-id', encoder.encode(patch.blockfrostProjectId));
         }
-        if (networkConfig) setCardanoConfig(await loadCardanoConfig(storage, networkConfig.id));
+        if (networkConfig) {
+          setCardanoConfig(await loadCardanoConfig(storage, networkConfig.id, {}, CARDANO_CONFIG_HOST));
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         // Never log the patch itself — it may carry the project id.
@@ -677,7 +683,8 @@ export function App({ networkId: networkIdProp }: AppProps) {
             const { resolveActiveCardanoKey } = await import('@shieldedtech/moth-wallet/cardano/accounts');
             return resolveActiveCardanoKey(storage, activeWalletName, secret!.mnemonic, secret!.importedPhrases);
           };
-          const chainReason = !reason && cardanoConfig && !cardanoConfig.blockfrostProjectId
+          const chainReason = !reason && cardanoConfig && !usesKupmios(cardanoConfig)
+            && !cardanoConfig.blockfrostProjectId
             ? 'No Blockfrost project ID configured. Add one on the Network screen (press n) under Cardano, or set MOTH_BLOCKFROST_PROJECT_ID.'
             : undefined;
 
@@ -830,6 +837,7 @@ export function App({ networkId: networkIdProp }: AppProps) {
               // a testnet nothing will read.
               effectiveNetwork: cardanoConfig?.network ?? null,
               blockfrostProjectIdSet: Boolean(cardanoConfig?.blockfrostProjectId),
+              readsThroughKupmios: cardanoConfig ? usesKupmios(cardanoConfig) : false,
             }}
             onSaveCardano={(patch) => { void saveCardanoSetting(patch); }}
             onSwitch={(id) => {

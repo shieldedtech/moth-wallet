@@ -13,6 +13,7 @@
 // command just wires the unlocked wallet + sync into the dependency
 // bundle and owns the process lifecycle.
 
+import {readFile} from 'node:fs/promises';
 import {Flags} from '@oclif/core';
 import {
   startDaemon,
@@ -182,7 +183,9 @@ export default class DaemonServe extends BaseCommand {
     // Cardano pair leaves the capability out, and those verbs refuse cleanly.
     let cardanoConfig: CardanoNetworkConfig | null = null;
     try {
-      cardanoConfig = await loadCardanoConfig(this.storage, network.id);
+      cardanoConfig = await loadCardanoConfig(this.storage, network.id, {}, {
+        readTextFile: (path) => readFile(path, 'utf8'),
+      });
     } catch (err) {
       if (!(err instanceof CardanoNetworkUnavailableError)) throw err;
     }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from './base-command.js';
 import { WalletError, canonicalNetworkId, deriveAllAddressesFromSeed } from '@shieldedtech/moth-wallet';
@@ -7,6 +8,7 @@ import {
   CardanoNetworkUnavailableError,
   loadCardanoConfig,
   resolveCardanoAccountKey,
+  usesKupmios,
   withCardanoSession,
   type CardanoAccountRecord,
   type CardanoNetworkConfig,
@@ -24,6 +26,15 @@ import {
 export const cardanoFlags = {
   'blockfrost-url': Flags.string({
     description: 'Blockfrost API base URL override',
+  }),
+  'kupo-url': Flags.string({
+    description: 'Kupo URL; with --ogmios-url, read Cardano through Kupo and Ogmios instead of Blockfrost',
+  }),
+  'ogmios-url': Flags.string({
+    description: 'Ogmios URL; see --kupo-url',
+  }),
+  'cardano-blueprint': Flags.string({
+    description: "Contracts blueprint (plutus.json) for local-env's devnet, e.g. runtime-values/plutus-local.json",
   }),
   'cnight-policy-id': Flags.string({
     description: 'cNIGHT minting policy id override (hex)',
@@ -47,16 +58,24 @@ export abstract class CardanoCommand extends BaseCommand {
     flags: Record<string, unknown>,
   ): Promise<CardanoNetworkConfig> {
     try {
-      return await loadCardanoConfig(this.storage, canonicalNetworkId(midnightNetworkId), {
-        blockfrostUrl: flags['blockfrost-url'] as string | undefined,
-        cnightPolicyId: flags['cnight-policy-id'] as string | undefined,
-        cnightAssetName: flags['cnight-asset-name'] as string | undefined,
-      });
+      return await loadCardanoConfig(
+        this.storage,
+        canonicalNetworkId(midnightNetworkId),
+        {
+          blockfrostUrl: flags['blockfrost-url'] as string | undefined,
+          kupoUrl: flags['kupo-url'] as string | undefined,
+          ogmiosUrl: flags['ogmios-url'] as string | undefined,
+          blueprintPath: flags['cardano-blueprint'] as string | undefined,
+          cnightPolicyId: flags['cnight-policy-id'] as string | undefined,
+          cnightAssetName: flags['cnight-asset-name'] as string | undefined,
+        },
+        { readTextFile: (path) => readFile(path, 'utf8') },
+      );
     } catch (err) {
       if (err instanceof CardanoNetworkUnavailableError) {
         throw new WalletError(
           'INVALID_INPUT',
-          `${err.message} This command needs cNIGHT on Cardano; use --network preprod or preview.`,
+          `${err.message} This command needs cNIGHT on Cardano; use --network preprod, preview or local.`,
         );
       }
       throw err;
@@ -147,7 +166,7 @@ export abstract class CardanoCommand extends BaseCommand {
     flags: Record<string, unknown>,
     fn: (session: CardanoSession, account: CardanoAccountRecord) => Promise<T>,
   ): Promise<T> {
-    if (!config.blockfrostProjectId) {
+    if (!usesKupmios(config) && !config.blockfrostProjectId) {
       throw new WalletError(
         'INVALID_INPUT',
         'No Blockfrost project id configured. Set MOTH_BLOCKFROST_PROJECT_ID, or run '

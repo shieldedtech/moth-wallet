@@ -12,6 +12,7 @@ export * from './cardano/accounts.js';
 export * from './cardano/blueprint.js';
 export * from './cardano/datum.js';
 export * from './cardano/session.js';
+export * from './cardano/scan.js';
 export * from './cardano/registration.js';
 export * from './cardano/send.js';
 export * from './cardano/cip30.js';
