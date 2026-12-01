@@ -50,6 +50,25 @@ export interface CardanoNetworkConfig {
    * bundled (local-env compiles its own on every start). See blueprint.ts.
    */
   readonly blueprint?: CardanoBlueprint;
+  /**
+   * The deployment's NIGHT staking parameters, compiled into `night_staking`
+   * (its `config` module), so they cannot be read from the chain. Absent where
+   * delegation locks are not deployed.
+   */
+  readonly staking?: NightStakingParameters;
+}
+
+export interface NightStakingParameters {
+  /** `lock_deposit_lovelace`: the least ADA a lock holds. */
+  readonly lockDepositLovelace: number;
+  /** `unbonding_delay_ms`: how long after its unbond a cNIGHT lock can be unlocked. */
+  readonly unbondingDelayMs: number;
+  /**
+   * How far ahead an Unbond's validity interval may end. Its end becomes the
+   * lock's `unbond_at`, and the ledger converts it to time only within the
+   * stability window (3k/f slots) ahead of the tip.
+   */
+  readonly unbondWindowMs: number;
 }
 
 /** Whether this network is read through Kupo and Ogmios rather than Blockfrost. */
@@ -115,6 +134,8 @@ const DEFAULTS: Record<
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '4e49474854',
     finalitySeconds: 5,
+    // aiken.toml's [config.local]. The stability window is 15 slots.
+    staking: { lockDepositLovelace: 2_000_000, unbondingDelayMs: 240_000, unbondWindowMs: 10_000 },
   },
 };
 

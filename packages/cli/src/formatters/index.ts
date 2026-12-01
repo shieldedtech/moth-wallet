@@ -61,8 +61,11 @@ function formatTable(rows: Record<string, unknown>[]): string {
 }
 
 function formatKeyValue(obj: Record<string, unknown>): string {
-  const maxKeyLen = Math.max(...Object.keys(obj).map(k => k.length));
-  return Object.entries(obj)
+  // Undefined fields are left out, as JSON output leaves them out: an explorer
+  // link on a network with no explorer, say.
+  const entries = Object.entries(obj).filter(([, value]) => value !== undefined);
+  const maxKeyLen = Math.max(...entries.map(([k]) => k.length));
+  return entries
     .map(([key, value]) => `${key.padEnd(maxKeyLen)}  ${String(value)}`)
     .join('\n');
 }

@@ -154,6 +154,23 @@ export abstract class CardanoCommand extends BaseCommand {
   }
 
   /**
+   * The wallet's own Midnight unshielded address on this network: where its
+   * delegation locks name their rewards to be paid, unless told otherwise.
+   */
+  protected async getOwnRewardAddress(
+    walletName: string,
+    passphrase: string,
+    midnightNetworkId: string,
+  ): Promise<string> {
+    const seedHex = await this.walletManager.exportSeedHex(walletName, passphrase);
+    const bech32 = deriveAllAddressesFromSeed(seedHex).nightExternal.bech32m[canonicalNetworkId(midnightNetworkId)];
+    if (!bech32) {
+      throw new WalletError('WALLET_ERROR', `No unshielded address for network "${midnightNetworkId}"`);
+    }
+    return bech32;
+  }
+
+  /**
    * Open a Cardano session for the active wallet and run `fn`.
    *
    * Turns the "no project id" case into CLI guidance rather than a bare throw:

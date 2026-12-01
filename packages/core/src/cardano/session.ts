@@ -150,13 +150,13 @@ export async function withCardanoSession<T>(
 }
 
 /** One JSON-RPC call to Ogmios over HTTP. */
-async function ogmios<T>(ogmiosUrl: string, method: string): Promise<T> {
+export async function ogmios<T>(ogmiosUrl: string, method: string, params?: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch(ogmiosUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', method }),
+      body: JSON.stringify({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) }),
       signal: AbortSignal.timeout(15_000),
     });
   } catch (err) {

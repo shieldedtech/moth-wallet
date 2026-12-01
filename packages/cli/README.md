@@ -55,7 +55,7 @@ moth tui
 | Tokens | `balance`, `transfer [amount]`, `transfer batch <file>`, `airdrop` |
 | Contracts | `deploy`, `call`, `state`, `mint`, `maintenance insert-vk`, `maintenance insert-vks-batch` |
 | DUST | `dust register`, `dust deregister`, `dust status` |
-| Cardano (cNIGHT) | `cardano address`, `cardano balance`, `cardano status`, `cardano send`, `cardano register`, `cardano deregister`, `cardano update`, `cardano account list/add/import/use/remove` |
+| Cardano (cNIGHT) | `cardano address`, `cardano balance`, `cardano status`, `cardano send`, `cardano register`, `cardano deregister`, `cardano update`, `cardano delegation`, `cardano delegate`, `cardano withdraw-rewards`, `cardano undelegate`, `cardano pools`, `cardano lock`, `cardano locks`, `cardano unbond`, `cardano unlock`, `cardano account list/add/import/use/remove` |
 | Utility | `info`, `config get/set`, `tui` |
 
 ## Documentation

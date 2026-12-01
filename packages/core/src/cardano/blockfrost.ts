@@ -90,3 +90,28 @@ async function fetchPage(
     return body as BlockfrostUtxo[];
   }
 }
+
+/**
+ * One Blockfrost resource, or null when Blockfrost answers 404: it says that
+ * for an account that was never registered and a pool that does not exist,
+ * which callers read as an answer, not a failure.
+ */
+export async function fetchBlockfrostResource(
+  config: CardanoNetworkConfig,
+  path: string,
+): Promise<unknown | null> {
+  const projectId = config.blockfrostProjectId;
+  if (!projectId || !config.blockfrostUrl) throw new BlockfrostKeyMissingError();
+  let response: Response;
+  try {
+    response = await fetch(`${config.blockfrostUrl}${path}`, {
+      headers: { project_id: projectId },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    throw new NetworkError(`Could not reach Blockfrost at ${config.blockfrostUrl}.`, err);
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) throw new NetworkError(`Blockfrost answered ${response.status} for ${path}.`);
+  return response.json();
+}

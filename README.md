@@ -487,6 +487,15 @@ masked everywhere it is shown back.
 | `moth cardano deregister` | Burn the mapping and stop generating |
 | `moth cardano update <dust-address>` | Point an existing mapping at a different Midnight address |
 | `moth cardano send <to> [--ada <n>] [--cnight <n>]` | Send ADA and/or cNIGHT. Refuses an address for the wrong network, and warns when sending cNIGHT that is generating DUST |
+| `moth cardano delegation` | The stake key's registration, the pool it delegates to, and its Cardano rewards |
+| `moth cardano delegate <pool>` | Delegate the account's ADA to a pool, `pool1…` or its cold key hash in hex, registering the stake key (and paying its deposit) first if needed |
+| `moth cardano withdraw-rewards` | Withdraw the Cardano staking rewards to the account's address |
+| `moth cardano undelegate` | Withdraw any rewards and deregister the stake key, which ends the delegation and refunds the deposit |
+| `moth cardano pools` | The registered stake pools, with their hex ids and terms (networks read through Ogmios only) |
+| `moth cardano lock --pool <pool> [--reward-address <mn_addr…>] [--cnight <n>]` | Create a NIGHT staking delegation lock, owned by the account's stake key, naming a pool registered for Midnight and where its Midnight rewards are paid (default: this wallet's unshielded address). Without `--cnight` it only names where the account's ADA delegation is paid |
+| `moth cardano locks [--all]` | The account's delegation locks: pool, reward address, cNIGHT and whether they stake, unbond or can be unlocked |
+| `moth cardano unbond <tx#ix>` | Unbond a cNIGHT lock: it stops counting at once and can be unlocked after the unbonding delay |
+| `moth cardano unlock <tx#ix> [--wait]` | Unlock a lock: at once without cNIGHT; with cNIGHT once unbonded and the delay has passed, returning it to the lock's return address |
 | `moth cardano account list [--addresses]` | List Cardano accounts and which is active |
 | `moth cardano account add [<label>]` | Next CIP-1852 index of the wallet's phrase — own address, own registration, nothing extra to back up |
 | `moth cardano account import [--label <l>]` | Cardano-only account from a separate phrase, read from stdin, encrypted under the wallet passphrase |
@@ -496,9 +505,28 @@ masked everywhere it is shown back.
 Every `moth cardano` command takes `--account <id\|label>` to act on one without
 switching.
 
-The Cardano network follows `--network` (mainnet↔Mainnet, preprod↔Preprod,
-everything else↔Preview) unless `--cardano-network` or
-`moth config set cardano-network` says otherwise.
+The Cardano network follows `--network` and cannot be chosen separately:
+mainnet↔Mainnet, preprod↔Preprod, preview↔Preview, and local↔the devnet of
+midnight-node's local-env. Other Midnight networks have no Cardano side.
+
+#### local-env
+
+`--network local` reads local-env's Cardano devnet through its Kupo and Ogmios
+(`localhost:1442` and `localhost:1337`; override with `--kupo-url`/`--ogmios-url`,
+`MOTH_KUPO_URL`/`MOTH_OGMIOS_URL` or `moth config set kupo-url|ogmios-url`), so
+no Blockfrost project id is needed. local-env compiles its contracts on every
+start, so point moth at the blueprint it writes; commands that use no contract,
+such as `balance`, `send` and the staking ones, run without it:
+
+```bash
+moth config set cardano-blueprint <local-env>/runtime-values/plutus-local.json
+moth cardano pools -n local
+moth cardano delegate <pool hex> -n local
+moth cardano lock --pool <pool hex> -n local      # ADA delegation's Midnight rewards to this wallet
+```
+
+NIGHT staking (`lock`, `unbond`, `unlock`) is deployed on local-env only, with its
+`config.local` parameters: a 2 ADA lock deposit and a 4-minute unbonding delay.
 
 Two things surprise people, so they are worth stating:
 
