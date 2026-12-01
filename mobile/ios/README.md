@@ -13,9 +13,15 @@ Verified in the iOS simulator by the UI tests (`scripts/ui-test.sh`):
 - unlock with Face ID
 - sync, with balances streaming in
 - show receive addresses (unshielded and shielded, with QR codes)
-- lock the wallet
+- lock the wallet, and lock on going to the background and after a minute idle
+- restore from a recovery phrase in Settings, and reject one that fails its checksum
+- a Face ID non-match leaves a gated action unrun and the Face ID-only setting unchanged
+- reject a DApp's connect and signing requests, and disconnect it from Settings
+- a page in the DApp browser can't use the connector from a child frame, or read the prover or engine
+- recover from being killed in the middle of the first sync
+- write the recovery phrase and seed nowhere a scan of the system log and the app's files can find
 
-The app also has send (fee shown first, then submit), restore from a recovery phrase, and DUST registration. These go through the same engine calls the bridge test exercises, but they haven't been run from the app UI with a funded wallet yet.
+The app also has send (fee shown first, then submit) and DUST registration. These go through the same engine calls the bridge test exercises, but they haven't been run from the app UI with a funded wallet yet.
 
 Phone measurements from the prototype this app grew out of (commit `5420145`, iPhone 17 Pro, preprod):
 
@@ -73,7 +79,8 @@ cd mobile/ios
 LEDGER=src ../shared/scripts/build-engine.sh # ../shared/engine/dist; rerun when moth's packages change
 open Moth.xcodeproj                # or build from the command line:
 
-scripts/ui-test.sh                 # simulator UI test (fresh install, Face ID auto-matched)
+scripts/ui-test.sh                 # simulator UI tests, every class (fresh install per class)
+SUITE=smoke scripts/ui-test.sh     # only the classes pull requests run in CI
 TEAM_ID=… DEVICE=<udid> scripts/device.sh build
 DEVICE=<udid> scripts/device.sh install
 DEVICE=<udid> scripts/device.sh launch   # the phone must be unlocked
