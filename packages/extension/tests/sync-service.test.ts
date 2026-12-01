@@ -234,7 +234,11 @@ describe('sync-service snapshot reuse', () => {
   const network = { id: 'preprod' } as never;
 
   let sync: typeof import('../lib/background/sync-service');
-  let storage: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> };
+  let storage: {
+    get(k: string): Promise<Record<string, unknown>>;
+    set(v: Record<string, unknown>): Promise<void>;
+    remove(k: string): Promise<void>;
+  };
 
   beforeEach(async () => {
     vi.resetModules();
@@ -244,6 +248,9 @@ describe('sync-service snapshot reuse', () => {
     sync = await import('../lib/background/sync-service');
     const { browser } = await import('wxt/browser');
     storage = browser.storage.session as unknown as typeof storage;
+    // Session storage outlives the test, so an owner written by a sibling would
+    // otherwise decide the outcome of a test that relies on there being none.
+    await storage.remove(OWNER);
     await storage.set({ [SNAPSHOT]: '{"dust":"1"}' });
   });
 
@@ -288,7 +295,11 @@ describe('sync-service snapshot ownership during teardown', () => {
   const network = { id: 'preprod' } as never;
 
   let sync: typeof import('../lib/background/sync-service');
-  let storage: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> };
+  let storage: {
+    get(k: string): Promise<Record<string, unknown>>;
+    set(v: Record<string, unknown>): Promise<void>;
+    remove(k: string | string[]): Promise<void>;
+  };
 
   beforeEach(async () => {
     vi.resetModules();
@@ -301,6 +312,9 @@ describe('sync-service snapshot ownership during teardown', () => {
     sync = await import('../lib/background/sync-service');
     const { browser } = await import('wxt/browser');
     storage = browser.storage.session as unknown as typeof storage;
+    // Session storage outlives the test. Without this, an owner a sibling wrote
+    // would satisfy the owner assertions below whatever this test's code did.
+    await storage.remove([SNAPSHOT, OWNER]);
     sync.registerSyncEvents();
   });
 

@@ -212,6 +212,22 @@ describe('saveNetworkConfig', () => {
     expect(startSync).not.toHaveBeenCalled();
   });
 
+  it('refuses an endpoint whose scheme is not allowed, before it stops sync or saves settings', async () => {
+    // The panel sends whatever the user typed. A scheme check that ran after the
+    // engine stopped, or after the settings were written, would leave a bad
+    // endpoint saved or the wallet not syncing.
+    const before = await getSettings();
+    const changed = { ...endpoints('devnet'), indexerUrl: 'file:///etc/passwd' };
+
+    await expect(
+      saveNetworkConfig({ network: 'devnet', endpoints: changed, resyncApproved: true }),
+    ).rejects.toThrow('Indexer URL: scheme "file:" not allowed');
+
+    expect(stopSync).not.toHaveBeenCalled();
+    expect(syncCacheClear).not.toHaveBeenCalled();
+    expect(await getSettings()).toEqual(before);
+  });
+
   it('requires an unlocked wallet and a supported network', async () => {
     // `stagenet` has bech32m addresses but no preset and is not offered, so it
     // exercises the guard the way `undeployed` used to before it became a real
