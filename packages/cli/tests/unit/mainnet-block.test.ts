@@ -17,7 +17,7 @@
 // refusal ever moves below the first storage access, the tripwire fires before
 // the exit.
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@oclif/core';
 import type { NetworkConfig } from '@shieldedtech/moth-wallet';
 import { BaseCommand } from '../../src/base-command.js';
@@ -69,8 +69,15 @@ function rejection(promise: Promise<unknown>): Promise<string | null> {
   );
 }
 
+// An override exported in the developer's shell would let mainnet through and
+// fail these tests for a reason unrelated to the code under test.
+beforeEach(() => {
+  vi.stubEnv('MOTH_ALLOW_MAINNET', '');
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('getNetworkConfig mainnet refusal', () => {

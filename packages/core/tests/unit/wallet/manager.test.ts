@@ -347,13 +347,19 @@ describe('WalletManager local network', () => {
 // a field absent or null fails earlier and worse: readKeystore does
 // `new Uint8Array(Object.values(keystore.salt))` before any guard runs, which
 // throws `TypeError: Cannot convert undefined or null to object`. That is the
-// opaque failure these guards exist to prevent, and a truncated write produces
-// it. The absent-field tests at the end of this describe are `it.fails`: they
-// state the expected behaviour and pass while the defect stands, so the day a
-// guard lands they fail and must be turned into plain `it`.
+// opaque failure these guards exist to prevent; a hand-edited or foreign-format
+// keystore produces it (a truncated write fails earlier, in JSON.parse).
 //
-// None of these forge a decryptable keystore, so none pays for a scrypt
-// derivation — a guard that fires cannot have reached the KDF.
+// The guards also live only on the unlock path. exportSeedHex and exportPhrase
+// go from readKeystore straight to decryption, so a wrong-length field reaches
+// the KDF and the cipher there.
+//
+// Both gaps are written as `it.fails` at the end of this describe: they state
+// the expected behaviour and pass while the defect stands, so the day a guard
+// lands they fail and must be turned into plain `it`.
+//
+// None of these forge a decryptable keystore. Only the two export-path nonce
+// tests pay for a scrypt derivation, because no guard stops them before the KDF.
 describe('WalletManager corrupted-keystore guards', () => {
   const encoder = new TextEncoder();
   const KEYSTORE_KEY = 'wallets/dave.keystore';
@@ -396,8 +402,13 @@ describe('WalletManager corrupted-keystore guards', () => {
   it('rejects a nonce that is not 12 bytes', async () => {
     // A short nonce is the classic way to weaken an AEAD; the length check is
     // the cheap half of not letting one through.
-    const manager = await managerWith({ ...wellFormed(), nonce: new Uint8Array(8) });
-    await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(
+    const short = await managerWith({ ...wellFormed(), nonce: new Uint8Array(8) });
+    await expect(short.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid nonce length',
+    );
+
+    const long = await managerWith({ ...wellFormed(), nonce: new Uint8Array(13) });
+    await expect(long.unlock('dave', 'any passphrase')).rejects.toThrow(
       'Corrupted keystore: invalid nonce length',
     );
   });
@@ -405,8 +416,13 @@ describe('WalletManager corrupted-keystore guards', () => {
   it('rejects an auth tag that is not 16 bytes', async () => {
     // A truncated tag is a truncated forgery cost. Poly1305 tags are 16 bytes,
     // always.
-    const manager = await managerWith({ ...wellFormed(), tag: new Uint8Array(15) });
-    await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(
+    const short = await managerWith({ ...wellFormed(), tag: new Uint8Array(15) });
+    await expect(short.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid auth tag length',
+    );
+
+    const long = await managerWith({ ...wellFormed(), tag: new Uint8Array(17) });
+    await expect(long.unlock('dave', 'any passphrase')).rejects.toThrow(
       'Corrupted keystore: invalid auth tag length',
     );
   });
@@ -440,6 +456,21 @@ describe('WalletManager corrupted-keystore guards', () => {
     await expect(manager.unlock('nobody', 'any passphrase')).rejects.toThrow('Wallet "nobody" not found');
   });
 
+  it('runs the same guards on unlockWithSeedHex, the unlock the extension uses', async () => {
+    // Both unlocks share one keystore-opening step today. Pinned separately so a
+    // guard moved into unlock() alone cannot leave the extension's path open.
+    const cases = [
+      [{ salt: new Uint8Array(31) }, 'Corrupted keystore: invalid salt length'],
+      [{ nonce: new Uint8Array(13) }, 'Corrupted keystore: invalid nonce length'],
+      [{ tag: new Uint8Array(17) }, 'Corrupted keystore: invalid auth tag length'],
+      [{ ciphertext: new Uint8Array(0) }, 'Corrupted keystore: empty ciphertext'],
+    ] as const;
+    for (const [override, message] of cases) {
+      const manager = await managerWith({ ...wellFormed(), ...override });
+      await expect(manager.unlockWithSeedHex('dave', 'any passphrase')).rejects.toThrow(message);
+    }
+  });
+
   it('names the field and nothing else in the guard message', async () => {
     // The message reaches the CLI and the extension UI. It must not echo
     // keystore bytes, lengths or offsets back to the caller (CWE-209).
@@ -461,6 +492,7 @@ describe('WalletManager corrupted-keystore guards', () => {
   // that covers only some of them flips only those tests.
   const entryPoints = {
     unlock: (m: WalletManager) => m.unlock('dave', 'any passphrase'),
+    unlockWithSeedHex: (m: WalletManager) => m.unlockWithSeedHex('dave', 'any passphrase'),
     exportSeedHex: (m: WalletManager) => m.exportSeedHex('dave', 'any passphrase'),
     exportPhrase: (m: WalletManager) => m.exportPhrase('dave', 'any passphrase'),
   };
@@ -474,6 +506,16 @@ describe('WalletManager corrupted-keystore guards', () => {
     it.fails(`unlock rejects a keystore whose ${field} is null as corrupted`, async () => {
       const manager = await managerWith({ ...wellFormed(), [field]: null });
       await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(/^Corrupted keystore/);
+    });
+  }
+
+  // EXPECTED RED: the export paths skip the length guards. One field stands for
+  // all four here: each of these pays a full scrypt derivation, and a guard on
+  // the export paths would be the same four lines unlock already runs.
+  for (const entry of ['exportSeedHex', 'exportPhrase'] as const) {
+    it.fails(`${entry} rejects a nonce that is not 12 bytes as corrupted`, async () => {
+      const manager = await managerWith({ ...wellFormed(), nonce: new Uint8Array(8) });
+      await expect(entryPoints[entry](manager)).rejects.toThrow('Corrupted keystore: invalid nonce length');
     });
   }
 });

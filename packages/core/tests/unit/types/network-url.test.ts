@@ -4,11 +4,18 @@
 // fetches them. Without a scheme check, `file:///etc/passwd` or a `data:` URI
 // is a request the wallet makes on someone else's behalf.
 //
-// SCOPE — this suite tests the allow-list, not its adoption. Two surfaces call
-// it: `cli/src/base-command.ts` (getNetworkConfig, so CLI flags, MOTH_* vars
-// and persisted config are covered) and `extension/lib/background/handlers.ts`
-// (the custom-endpoint save path). Two are not, and a green run here says
-// nothing about them:
+// `network.test.ts` already covers a `file:` proof server, the WASM prover
+// skipping the check, and the legacy shape's normalisation. This suite covers
+// the rest of the allow-list itself. Three surfaces call it:
+//
+//   - `cli/src/base-command.ts` getNetworkConfig, for CLI flags, MOTH_* vars
+//     and persisted config (pinned in `cli/tests/unit/network-config-url.test.ts`);
+//   - `extension/lib/background/handlers.ts` saveNetworkConfig, the custom
+//     endpoint save path (pinned in `extension/tests/network-switch.test.ts`);
+//   - `core/src/cardano/network.ts`, for the Blockfrost URL (pinned in
+//     `cardano/network.test.ts`).
+//
+// Two are not, and a green run says nothing about them:
 //
 //   - the TUI applies operator overrides in `useNetwork.ts` unvalidated;
 //   - `extension/lib/background/settings.ts` re-reads persisted endpoints with
@@ -41,9 +48,18 @@ describe('validateNetworkUrl allow-list', () => {
     );
   });
 
-  it('rejects ftp: and data:', () => {
-    expect(() => validateNetworkUrl('ftp://example.com/x', 'Indexer URL')).toThrow('scheme "ftp:" not allowed');
-    expect(() => validateNetworkUrl('data:text/plain,hello', 'Indexer URL')).toThrow('scheme "data:" not allowed');
+  it('rejects every scheme that is not on the list', () => {
+    // An allow-list, not a deny-list: a scheme nobody thought to name is refused too.
+    for (const url of [
+      'ftp://example.com/x',
+      'data:text/plain,hello',
+      'gopher://example.com/x',
+      'blob:https://example.com/0c9a',
+      'javascript:alert(1)',
+    ]) {
+      const scheme = `${url.slice(0, url.indexOf(':'))}:`;
+      expect(() => validateNetworkUrl(url, 'Indexer URL')).toThrow(`scheme "${scheme}" not allowed`);
+    }
   });
 
   it('rejects a malformed URL with a different message than a bad scheme', () => {
@@ -83,12 +99,6 @@ describe('validateNetworkConfig', () => {
     expect(() => validateNetworkConfig({ ...good, indexerUrl: 'ftp://evil.example' })).toThrow(/^Indexer URL:/);
   });
 
-  it('validates the proof-server URL through the resolved prover config', () => {
-    expect(() => validateNetworkConfig({ ...good, prover: serverProver('file:///etc/passwd') })).toThrow(
-      /^Proof server URL:/,
-    );
-  });
-
   it('validates the proof-server URL supplied in the legacy shape', () => {
     // proofServerUrl is the pre-prover-selection input shape. It is normalised
     // into a server prover before validation, so it must not skip the check.
@@ -100,9 +110,5 @@ describe('validateNetworkConfig', () => {
     } as NetworkConfig;
 
     expect(() => validateNetworkConfig(legacy)).toThrow(/^Proof server URL:/);
-  });
-
-  it('skips proof-server validation for a WASM prover, which has no URL', () => {
-    expect(() => validateNetworkConfig({ ...good, prover: { type: 'wasm' } })).not.toThrow();
   });
 });

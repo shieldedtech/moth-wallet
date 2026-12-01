@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseCommand } from '../../src/base-command.js';
 import { assertNotMainnet, isMainnet } from '../../src/mainnet-guard.js';
 
@@ -11,7 +11,13 @@ function trapExit() {
   return { stderr, exit };
 }
 
-afterEach(() => vi.restoreAllMocks());
+// An override exported in the developer's shell would let mainnet through and
+// fail these tests for a reason unrelated to the code under test.
+beforeEach(() => vi.stubEnv('MOTH_ALLOW_MAINNET', ''));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe('isMainnet', () => {
   it('recognises mainnet and nothing else', () => {

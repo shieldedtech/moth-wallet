@@ -1,17 +1,22 @@
 // Path containment for the filesystem storage adapter (CWE-22 / CWE-73).
 //
 // Every read, write, delete and list on FilesystemStorageAdapter turns a
-// caller-supplied key into a real path through safePath. Wallet names reach
-// that key — `wallets/<name>.keystore` — so a key that escapes the base
-// directory is a key that reads or overwrites a file outside ~/.moth.
+// caller-supplied key into a real path through safePath, and the adapter suite
+// at the end pins that it still does. Wallet names reach that key —
+// `wallets/<name>.keystore` — so a key that escapes the base directory is a key
+// that reads or overwrites a file outside ~/.moth.
 //
-// These tests pin what the guard actually does, which is narrower than its
-// doc comment claims in one place and broader in another; both are noted
-// below. They are written against the observed contract, not the comment.
+// validatePathSegment, beside it, does not match its doc comment: the comment
+// says it rejects path separators, and it does not; its `..` check is a
+// substring match, so it also rejects ordinary filenames. Both are noted on the
+// tests below, which are written against the observed contract, not the comment.
 
-import { describe, expect, it } from 'vitest';
-import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { safePath, validatePathSegment } from '../../../src/storage/safe-path.js';
+import { FilesystemStorageAdapter } from '../../../src/storage/fs-adapter.js';
 
 const BASE = resolve('/tmp/moth-base');
 
@@ -29,6 +34,8 @@ describe('safePath containment', () => {
 
   it('rejects traversal that climbs out of the base directory', () => {
     expect(() => safePath(BASE, '../../etc/passwd')).toThrow('Path escapes base directory: ../../etc/passwd');
+    // A bare `..` is the parent directory itself, not something inside it.
+    expect(() => safePath(BASE, '..')).toThrow('Path escapes base directory: ..');
   });
 
   it('rejects traversal disguised by a leading real segment', () => {
@@ -109,5 +116,44 @@ describe('validatePathSegment', () => {
     // further apart unnoticed.
     expect(() => validatePathSegment('alice.keystore')).not.toThrow();
     expect(() => validatePathSegment('wallets/alice.keystore')).not.toThrow();
+  });
+});
+
+describe('FilesystemStorageAdapter keeps every key inside its base directory', () => {
+  // A real directory with a file beside the base, so an adapter that stopped
+  // routing keys through safePath would find something to read, overwrite,
+  // delete or list instead of failing on a missing path.
+  let root: string;
+  let adapter: FilesystemStorageAdapter;
+  const outside = () => join(root, 'outside.txt');
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'moth-safe-path-'));
+    mkdirSync(join(root, 'base'));
+    writeFileSync(outside(), 'not the wallet\'s');
+    adapter = new FilesystemStorageAdapter(join(root, 'base'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('refuses to read, write or delete a key that escapes', async () => {
+    await expect(adapter.read('../outside.txt')).rejects.toThrow('Path escapes base directory');
+    await expect(adapter.write('../outside.txt', new Uint8Array([1]))).rejects.toThrow(
+      'Path escapes base directory',
+    );
+    await expect(adapter.delete('../outside.txt')).rejects.toThrow('Path escapes base directory');
+    expect(existsSync(outside())).toBe(true);
+  });
+
+  it('refuses to list a prefix that escapes', async () => {
+    await expect(adapter.list('..')).rejects.toThrow('Path escapes base directory');
+  });
+
+  it('reports an escaping key as absent rather than throwing from exists', async () => {
+    // exists() swallows every error, the containment one included. Pinned so a
+    // caller that relies on it for a yes/no answer keeps getting one.
+    expect(await adapter.exists('../outside.txt')).toBe(false);
   });
 });
