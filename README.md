@@ -452,6 +452,20 @@ Every command accepts:
 | `moth dust deregister` | Deregister from DUST |
 | `moth dust status` | Show generation status, rate, capacity |
 
+### Block rewards
+
+Midnight credits block rewards to an unshielded address, for a pool's operator or for a
+delegation lock's reward address (`moth cardano lock`, which names this wallet's by
+default). They stay with the ledger until claimed:
+
+```bash
+moth rewards status                  # what the ledger owes this wallet's unshielded address
+moth rewards claim [--amount <n>]    # claim it as an unshielded NIGHT output; no fee
+```
+
+A claim carries no proof and pays no fee, so it needs no DUST and no synced wallet, only
+the node. The ledger refuses a claim below its minimum, so a small balance waits.
+
 ### Cardano (cNIGHT)
 
 DUST is generated either by NIGHT held on Midnight (above) or by cNIGHT held on
