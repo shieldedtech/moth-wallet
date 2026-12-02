@@ -1,12 +1,22 @@
-import { BaseCommand } from '../../base-command.js';
+import { CardanoCommand, cardanoFlags } from '../../cardano-command.js';
 import { getPassphrase } from '../../adapters/passphrase.js';
-import { deriveWalletKeys, formatNight, readClaimableRewards, rewardsAddressOf } from '@shieldedtech/moth-wallet';
+import {
+  RuntimeApiUnavailableError,
+  deriveWalletKeys,
+  formatNight,
+  readClaimableRewards,
+  readEscrowBalance,
+  rewardsAddressOf,
+} from '@shieldedtech/moth-wallet';
+import { deriveCardanoAddresses } from '@shieldedtech/moth-wallet/cardano';
 
-export default class RewardsStatus extends BaseCommand {
-  static override description = 'Show the block rewards Midnight owes this wallet and it can claim';
+export default class RewardsStatus extends CardanoCommand {
+  static override description =
+    'Show the block rewards Midnight owes this wallet: claimable now, and held in escrow for its Cardano stake key';
 
   static override flags = {
-    ...BaseCommand.baseFlags,
+    ...CardanoCommand.baseFlags,
+    ...cardanoFlags,
   };
 
   async run(): Promise<void> {
@@ -21,6 +31,26 @@ export default class RewardsStatus extends BaseCommand {
     const address = rewardsAddressOf(deriveWalletKeys(seedHex).unshielded);
     const claimable = await readClaimableRewards(network, address);
 
+    // Escrow is keyed by the Cardano stake key, not by the Midnight address.
+    let escrow: bigint | null = null;
+    let stakeKeyHash: string | null = null;
+    let escrowNote: string | undefined;
+    try {
+      const config = await this.getCardanoConfig(flags.network, flags);
+      const account = await this.getCardanoAccount(walletName, flags);
+      const { mnemonic, accountIndex } = await this.resolveAccountKey(walletName, passphrase, account);
+      stakeKeyHash = (await deriveCardanoAddresses(mnemonic, config, accountIndex)).stakeKeyHash;
+      escrow = await readEscrowBalance(network, stakeKeyHash);
+      if (escrow > 0n) {
+        escrowNote = 'Released to the reward address of a delegation lock this stake key owns for the pool, '
+          + 'a few minutes after one exists: `moth cardano lock --pool <pool>`.';
+      }
+    } catch (err) {
+      escrowNote = err instanceof RuntimeApiUnavailableError
+        ? 'This network has no NIGHT staking, so nothing is held in escrow.'
+        : `Escrow unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    }
+
     this.outputSuccess({
       wallet: walletName,
       network: network.id,
@@ -28,6 +58,10 @@ export default class RewardsStatus extends BaseCommand {
       rewardAddress: address,
       claimable: formatNight(claimable),
       claimableStars: claimable.toString(),
+      escrow: escrow === null ? null : formatNight(escrow),
+      escrowStars: escrow === null ? null : escrow.toString(),
+      escrowStakeKey: stakeKeyHash,
+      ...(escrowNote ? { escrowNote } : {}),
     });
   }
 }

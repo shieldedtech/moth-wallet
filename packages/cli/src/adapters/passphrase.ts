@@ -17,10 +17,24 @@ export async function getPassphrase(prompt = 'Passphrase: '): Promise<string> {
     );
   }
 
-  return promptPassphraseHidden(prompt);
+  return promptHidden(prompt, 'Passphrase');
 }
 
-function promptPassphraseHidden(prompt: string): Promise<string> {
+/**
+ * A secret other than the passphrase: from a hidden prompt on a terminal, or
+ * the first line of a stdin pipe. Never a flag or an environment variable,
+ * which other processes can read.
+ */
+export async function readSecret(prompt: string, what: string): Promise<string> {
+  if (process.stdin.isTTY) return promptHidden(prompt, what);
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const secret = Buffer.concat(chunks).toString('utf8').split(/\r?\n/)[0]!.trim();
+  if (!secret) throw new WalletError('WALLET_ERROR', `${what} cannot be empty`);
+  return secret;
+}
+
+function promptHidden(prompt: string, what: string): Promise<string> {
   return new Promise((resolve, reject) => {
     // Write prompt to stderr (keep stdout clean for JSON output)
     process.stderr.write(prompt);
@@ -32,9 +46,14 @@ function promptPassphraseHidden(prompt: string): Promise<string> {
 
     let input = '';
 
-    const onData = (char: string) => {
-      const c = char.toString();
+    // A paste arrives as one chunk, often with its newline, so each character is
+    // handled on its own.
+    const onData = (chunk: string) => {
+      for (const c of chunk.toString()) if (onChar(c)) return;
+    };
 
+    // True once the prompt is finished.
+    const onChar = (c: string): boolean => {
       if (c === '\n' || c === '\r' || c === '\u0004') {
         // Enter or Ctrl+D — done
         process.stdin.setRawMode(false);
@@ -43,10 +62,11 @@ function promptPassphraseHidden(prompt: string): Promise<string> {
         process.stderr.write('\n');
 
         if (!input) {
-          reject(new WalletError('WALLET_ERROR', 'Passphrase cannot be empty'));
-          return;
+          reject(new WalletError('WALLET_ERROR', `${what} cannot be empty`));
+          return true;
         }
         resolve(input);
+        return true;
       } else if (c === '\u0003') {
         // Ctrl+C — abort
         process.stdin.setRawMode(false);
@@ -65,6 +85,7 @@ function promptPassphraseHidden(prompt: string): Promise<string> {
         input += c;
         process.stderr.write('*'); // Show asterisk for each character
       }
+      return false;
     };
 
     process.stdin.on('data', onData);

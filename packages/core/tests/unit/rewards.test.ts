@@ -4,7 +4,10 @@ import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 const submitTx = vi.fn(async (_tx: { serialize(): Uint8Array }) => 'ab'.repeat(32));
 vi.mock('../../src/providers/midnight-provider.js', () => ({ createMidnightProvider: () => ({ submitTx }) }));
 
-const { asProvenClaim, claimBlockRewards, readClaimableRewards, rewardsAddressOf, RewardsError } = await import(
+const {
+  asProvenClaim, claimBlockRewards, readClaimableRewards, readEscrowBalance, rewardsAddressOf, RewardsError,
+  RuntimeApiUnavailableError,
+} = await import(
   '../../src/rewards.js'
 );
 
@@ -53,6 +56,33 @@ describe('readClaimableRewards', () => {
   it('fails when the node reports any other ledger error', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ jsonrpc: '2.0', id: 1, result: '0x0104' })));
     await expect(readClaimableRewards(NETWORK, rewardsAddressOf(SECRET))).rejects.toThrow(/could not read/);
+  });
+});
+
+describe('readEscrowBalance', () => {
+  const STAKE_KEY = '88a06cfa41b2ea5afb3351e840df9ce497be9db974b5c137a30e0126';
+
+  it('asks for StakeCredential::Key of the stake key and decodes the u128', async () => {
+    // A bare u128: unlike get_unclaimed_amount, this API returns no Result.
+    const bytes = Buffer.alloc(16);
+    bytes.writeBigUInt64LE(160_298_874n, 0);
+    const fetchMock = vi.fn(async () => Response.json({ jsonrpc: '2.0', id: 1, result: `0x${bytes.toString('hex')}` }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(readEscrowBalance(NETWORK, STAKE_KEY)).resolves.toBe(160_298_874n);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).params).toEqual(['SnapshotApi_escrow_balance', `0x00${STAKE_KEY}`]);
+  });
+
+  it('reports a runtime without NIGHT staking as such, not as a network failure', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      jsonrpc: '2.0', id: 1,
+      error: { code: 4003, message: 'Client error: Execution failed: Other: Exported method SnapshotApi_escrow_balance is not found' },
+    })));
+    await expect(readEscrowBalance(NETWORK, STAKE_KEY)).rejects.toBeInstanceOf(RuntimeApiUnavailableError);
+  });
+
+  it('refuses a stake key hash of the wrong length', async () => {
+    await expect(readEscrowBalance(NETWORK, 'ab')).rejects.toThrow(/28 bytes/);
   });
 });
 

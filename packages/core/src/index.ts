@@ -224,4 +224,4 @@ export {
 } from './daemon/index.js';
 export { unshieldedSplit, describeReservation, type SpendableSplit } from './wallet/spendable.js';
 export { shieldedCoinRows, type ShieldedCoinRow } from './wallet/shielded-coins.js';
-export { RewardsError, rewardsAddressOf, readClaimableRewards, claimBlockRewards, asProvenClaim, type ClaimResult } from './rewards.js';
+export { RewardsError, RuntimeApiUnavailableError, rewardsAddressOf, readClaimableRewards, readEscrowBalance, claimBlockRewards, asProvenClaim, type ClaimResult } from './rewards.js';

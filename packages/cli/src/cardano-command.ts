@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { Flags } from '@oclif/core';
+import { readSecret } from './adapters/passphrase.js';
 import { BaseCommand } from './base-command.js';
 import { WalletError, canonicalNetworkId, deriveAllAddressesFromSeed } from '@shieldedtech/moth-wallet';
 import {
@@ -8,7 +9,9 @@ import {
   CardanoNetworkUnavailableError,
   loadCardanoConfig,
   resolveCardanoAccountKey,
+  signPoolRegistration,
   usesKupmios,
+  type PoolRegistrationPlan,
   withCardanoSession,
   type CardanoAccountRecord,
   type CardanoNetworkConfig,
@@ -168,6 +171,36 @@ export abstract class CardanoCommand extends BaseCommand {
       throw new WalletError('WALLET_ERROR', `No unshielded address for network "${midnightNetworkId}"`);
     }
     return bech32;
+  }
+
+  /**
+   * The cold-key step of a pool registration: show the built transaction, read
+   * the pool's cold key, sign, confirm and submit.
+   *
+   * The transaction is printed before the key is asked for, so someone who would
+   * rather sign on an offline machine stops here (Ctrl+C) and takes the
+   * cardano-cli envelope there. The key is read from a hidden prompt, or from
+   * a stdin pipe, never from a flag or the environment.
+   */
+  protected async signAndSubmitPoolRegistration(
+    plan: PoolRegistrationPlan,
+    details: Record<string, string>,
+    flags: { yes?: boolean },
+  ): Promise<string> {
+    const write = (text: string) => process.stderr.write(`${text}\n`);
+    write(`\n${plan.action} of pool ${plan.poolId} in the NIGHT registration set:`);
+    for (const [key, value] of Object.entries(details)) write(`  ${key.padEnd(16)} ${value}`);
+    write('\nTransaction (JSON):');
+    write(JSON.stringify(plan.tx.toJSON(), null, 2));
+    write('\ncardano-cli envelope, to witness it elsewhere with the cold key:');
+    write(JSON.stringify({ type: 'Unwitnessed Tx ConwayEra', description: '', cborHex: plan.tx.toCBOR() }));
+    write('\nTo sign on an offline machine instead, stop here (Ctrl+C) and take the envelope there.');
+
+    const coldKey = await readSecret("Pool cold key (hex, or the cold.skey's cborHex): ", 'The cold key');
+    const signed = await signPoolRegistration(plan, coldKey);
+    write('Signed with this account and the pool cold key.');
+    await this.confirmTransaction({ 'Submit': `${plan.action} of pool ${plan.poolId}` }, flags);
+    return signed.submit();
   }
 
   /**

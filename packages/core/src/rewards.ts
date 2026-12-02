@@ -47,25 +47,23 @@ function compactLength(length: number): string {
 /** `LedgerApiError::BeneficiaryNotFound`'s SCALE variant index (midnight-node `ledger/src/ledger_9/types.rs`). */
 const BENEFICIARY_NOT_FOUND = 12;
 
-/**
- * Block rewards the ledger owes `address` (32 bytes hex), in STARs, read
- * through the node's `MidnightRuntimeApi_get_unclaimed_amount` at its best
- * block.
- */
-export async function readClaimableRewards(network: NetworkConfig, address: string): Promise<bigint> {
-  if (!/^[0-9a-fA-F]{64}$/.test(address)) throw new InvalidInputError('The address must be 32 bytes of hex.');
+/** A runtime API this node's runtime does not have, such as one only a feature build carries. */
+export class RuntimeApiUnavailableError extends NetworkError {
+  constructor(method: string) {
+    super(`The node's runtime has no ${method}.`);
+    this.name = 'RuntimeApiUnavailableError';
+  }
+}
+
+/** One runtime API call at the node's best block; the SCALE-encoded result. */
+async function stateCall(network: NetworkConfig, method: string, argsHex: string): Promise<Buffer> {
   const url = httpUrl(network.nodeUrl);
   let body: { result?: string; error?: { message?: string } };
   try {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'state_call',
-        params: ['MidnightRuntimeApi_get_unclaimed_amount', `0x${compactLength(32)}${address}`],
-      }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'state_call', params: [method, `0x${argsHex}`] }),
       signal: AbortSignal.timeout(15_000),
     });
     body = (await response.json()) as typeof body;
@@ -73,17 +71,47 @@ export async function readClaimableRewards(network: NetworkConfig, address: stri
     throw new NetworkError(`Could not reach the node at ${url}.`, err);
   }
   if (!body.result) {
-    throw new NetworkError(`The node could not report unclaimed rewards: ${body.error?.message ?? 'no result'}.`);
+    const message = body.error?.message ?? 'no result';
+    if (/not found/i.test(message) && message.includes(method)) throw new RuntimeApiUnavailableError(method);
+    throw new NetworkError(`The node could not answer ${method}: ${message}.`);
   }
+  return Buffer.from(body.result.slice(2), 'hex');
+}
+
+/** A little-endian u128. */
+function u128(bytes: Buffer): bigint {
+  return bytes.subarray(0, 16).reduceRight((value, byte) => (value << 8n) | BigInt(byte), 0n);
+}
+
+/**
+ * Block rewards the ledger owes `address` (32 bytes hex), in STARs, read
+ * through the node's `MidnightRuntimeApi_get_unclaimed_amount` at its best
+ * block.
+ */
+export async function readClaimableRewards(network: NetworkConfig, address: string): Promise<bigint> {
+  if (!/^[0-9a-fA-F]{64}$/.test(address)) throw new InvalidInputError('The address must be 32 bytes of hex.');
+  const bytes = await stateCall(network, 'MidnightRuntimeApi_get_unclaimed_amount', `${compactLength(32)}${address}`);
   // Result<u128, LedgerApiError>: 0x00 then the amount, little-endian.
-  const bytes = Buffer.from(body.result.slice(2), 'hex');
   // The ledger keeps no entry for an address it owes nothing, which the node
   // reports as the error `LedgerApiError::BeneficiaryNotFound`.
   if (bytes[0] === 1 && bytes[1] === BENEFICIARY_NOT_FOUND) return 0n;
   if (bytes[0] !== 0 || bytes.length < 17) {
     throw new NetworkError('The node could not read unclaimed rewards from its ledger state.');
   }
-  return bytes.subarray(1, 17).reduceRight((value, byte) => (value << 8n) | BigInt(byte), 0n);
+  return u128(bytes.subarray(1));
+}
+
+/**
+ * Block rewards Midnight holds in escrow for a Cardano stake key, in STARs:
+ * an ADA delegator's share while no delegation lock it owns names a reward
+ * address for the pool. A lock releases the escrow to that address at a later
+ * settlement. Read through `SnapshotApi_escrow_balance`, which only a runtime
+ * built with NIGHT staking has.
+ */
+export async function readEscrowBalance(network: NetworkConfig, stakeKeyHash: string): Promise<bigint> {
+  if (!/^[0-9a-fA-F]{56}$/.test(stakeKeyHash)) throw new InvalidInputError('The stake key hash must be 28 bytes of hex.');
+  // StakeCredential::Key([u8; 28]): variant 0, then the bytes, no length.
+  return u128(await stateCall(network, 'SnapshotApi_escrow_balance', `00${stakeKeyHash}`));
 }
 
 /** The serialized header of a claim as `Transaction.fromRewards` builds it. */

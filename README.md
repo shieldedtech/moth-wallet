@@ -459,12 +459,17 @@ delegation lock's reward address (`moth cardano lock`, which names this wallet's
 default). They stay with the ledger until claimed:
 
 ```bash
-moth rewards status                  # what the ledger owes this wallet's unshielded address
+moth rewards status                  # claimable now, and held in escrow for the Cardano stake key
 moth rewards claim [--amount <n>]    # claim it as an unshielded NIGHT output; no fee
 ```
 
 A claim carries no proof and pays no fee, so it needs no DUST and no synced wallet, only
 the node. The ledger refuses a claim below its minimum, so a small balance waits.
+
+An ADA delegator's share is held in escrow, keyed by its Cardano stake key, until a
+delegation lock that key owns names a reward address for the pool (`moth cardano lock`).
+The next settlements then release the escrow to that address, where it becomes claimable.
+`rewards status` shows both balances; escrow needs a network with NIGHT staking.
 
 ### Cardano (cNIGHT)
 
@@ -510,6 +515,8 @@ masked everywhere it is shown back.
 | `moth cardano locks [--all]` | The account's delegation locks: pool, reward address, cNIGHT and whether they stake, unbond or can be unlocked |
 | `moth cardano unbond <tx#ix>` | Unbond a cNIGHT lock: it stops counting at once and can be unlocked after the unbonding delay |
 | `moth cardano unlock <tx#ix> [--wait]` | Unlock a lock: at once without cNIGHT; with cNIGHT once unbonded and the delay has passed, returning it to the lock's return address |
+| `moth cardano register-pool --pool <pool> --signatures <file> [--reward-address <mn_addr…>] [--fixed-cost <n>]` | Register a Cardano stake pool as a Midnight block producer: a Create in the NIGHT registration set, from the node's `midnight-node night-registration-signatures` file. The wallet's stake key becomes the node's owner and is delegated to the pool, as the Create requires. Prints the transaction, then asks for the pool's cold key |
+| `moth cardano deregister-pool --pool <pool>` | Deactivate the pool's registration, for good; its cross-chain key cannot be reused. Prints the transaction, then asks for the pool's cold key |
 | `moth cardano account list [--addresses]` | List Cardano accounts and which is active |
 | `moth cardano account add [<label>]` | Next CIP-1852 index of the wallet's phrase — own address, own registration, nothing extra to back up |
 | `moth cardano account import [--label <l>]` | Cardano-only account from a separate phrase, read from stdin, encrypted under the wallet passphrase |
@@ -538,6 +545,13 @@ moth cardano pools -n local
 moth cardano delegate <pool hex> -n local
 moth cardano lock --pool <pool hex> -n local      # ADA delegation's Midnight rewards to this wallet
 ```
+
+`register-pool` and `deregister-pool` must be signed by the pool's cold key, which the
+script requires among the transaction's signers and uses for nothing else. moth builds the
+transaction first and prints it, as JSON and as a `cardano-cli` envelope; to sign on an
+offline machine, stop at the cold key prompt and take the envelope there. Otherwise paste
+the key (its hex, or the `cborHex` of `cold.skey`) at the hidden prompt or pipe it on stdin,
+never as a flag; moth refuses a key whose hash is not the pool id.
 
 NIGHT staking (`lock`, `unbond`, `unlock`) is deployed on local-env only, with its
 `config.local` parameters: a 2 ADA lock deposit and a 4-minute unbonding delay.
