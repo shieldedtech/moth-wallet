@@ -1,5 +1,5 @@
 // Dashboard hub — the single top-level screen. Hosts the state view and all
-// sub-views (send/deploy/mint/contract/keys/dust/cardano/network/logs). Letter
+// sub-views (send/deploy/mint/contract/keys/dust/cardano/staking/network/logs). Letter
 // shortcuts switch sub-views; Esc returns to state. Pattern mirrors
 // midnight-wallet-cli's DashboardScreen.
 
@@ -20,6 +20,7 @@ type View =
   | 'keys'
   | 'dust'
   | 'cardano'
+  | 'staking'
   | 'network'
   | 'logs';
 
@@ -37,6 +38,7 @@ const SHORTCUTS: ShortcutDef[] = [
   { key: 'k', view: 'keys',     label: 'keys' },
   { key: 'u', view: 'dust',     label: 'dust' },
   { key: 'a', view: 'cardano',  label: 'cardano' },
+  { key: 'r', view: 'staking',  label: 'staking' },
   { key: 'n', view: 'network',  label: 'network' },
   { key: 'l', view: 'logs',     label: 'logs' },
 ];
@@ -64,6 +66,7 @@ interface DashboardHubProps {
   renderKeys: (onBack: () => void) => React.ReactNode;
   renderDust: (onBack: () => void) => React.ReactNode;
   renderCardano: (onBack: () => void) => React.ReactNode;
+  renderStaking: (onBack: () => void) => React.ReactNode;
   renderNetwork: (onBack: () => void) => React.ReactNode;
   renderLogs: (onBack: () => void) => React.ReactNode;
 
@@ -96,6 +99,7 @@ export function DashboardHub(props: DashboardHubProps) {
   if (currentView === 'keys')     return <>{props.renderKeys(onBack)}</>;
   if (currentView === 'dust')     return <>{props.renderDust(onBack)}</>;
   if (currentView === 'cardano')  return <>{props.renderCardano(onBack)}</>;
+  if (currentView === 'staking')  return <>{props.renderStaking(onBack)}</>;
   if (currentView === 'network')  return <>{props.renderNetwork(onBack)}</>;
   if (currentView === 'logs')     return <>{props.renderLogs(onBack)}</>;
 

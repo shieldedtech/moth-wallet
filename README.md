@@ -197,6 +197,13 @@ The extension has a developer page that the UI does not link to: open `chrome-ex
 
 Screens: 1 Dashboard, 2 Send, 3 Deploy, 4 Mint, 5 Contract, 6 Keys, 7 DUST, 8 Network, 9 Logs
 
+From the dashboard, `r` opens **Staking & rewards**: the block rewards claimable now and held
+in escrow, the account's ADA delegation and its NIGHT staking delegation locks, with actions to
+claim rewards, delegate, lock, unbond, unlock, withdraw Cardano rewards and undelegate. Pool
+operators can register a pool as a block producer or deactivate it there: the screen writes the
+unsigned transaction under `~/.moth/cardano/unsigned/` for signing elsewhere, then asks for the
+pool's cold key in a masked field.
+
 ## Install the CLI
 
 After building from source:

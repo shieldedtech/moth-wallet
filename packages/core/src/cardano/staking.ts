@@ -70,6 +70,11 @@ async function poolHash(id: string): Promise<string> {
   return CML.Ed25519KeyHash.from_bech32(id).to_hex();
 }
 
+/** A pool's cold key hash in hex, how midnight-node names it, from either id form. */
+export async function poolIdHex(pool: string): Promise<string> {
+  return poolHash(await normalizePoolId(pool));
+}
+
 function parseRatio(value: string): readonly [bigint, bigint] {
   const [numerator, denominator = '1'] = value.split('/');
   return [BigInt(numerator!), BigInt(denominator)];

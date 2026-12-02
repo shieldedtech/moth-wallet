@@ -14,6 +14,7 @@ import {
   clearShieldedSyncCache,
   NIGHT_TOKEN_ID,
   DustRegistrationNotYetError,
+  mothHome,
   type SendRequest,
 } from '@shieldedtech/moth-wallet';
 import { readFile } from 'node:fs/promises';
@@ -25,6 +26,8 @@ import type { CompletedOnboarding, OnComplete, OnUnlock } from './navigation/ind
 import { OnboardingHost, isOnboardingRoute } from './screens/onboarding/index.js';
 import { DashboardHub } from './screens/dashboard/index.js';
 import { Cardano, type CardanoActionResult } from './screens/cardano.js';
+import { Staking } from './screens/staking.js';
+import { stakingProps } from './staking-actions.js';
 import { ConfirmationModal } from './components/ConfirmationModal.js';
 import { ConfirmationQueue, parseNightAmount } from '@shieldedtech/moth-wallet';
 import { useDaemonHost } from './hooks/useDaemonHost.js';
@@ -825,6 +828,56 @@ export function App({ networkId: networkIdProp }: AppProps) {
                   return updateDustAddress(session, receiver, (stage) => logs.info(`Cardano update: ${stage}`));
                 })
               }
+              onBack={onBack}
+            />
+          );
+        }}
+        renderStaking={(onBack) => {
+          const secret = wallet.getActiveCardano();
+          const walletKeys = wallet.getActiveWalletKeys();
+          const activeWalletName = wallet.activeWallet?.name ?? '';
+          // The same split as the Cardano screen: no account at all, or an
+          // account whose chain cannot be read yet.
+          const reason = !cardanoConfig
+            ? 'Cardano configuration could not be loaded — see the logs screen.'
+            : !secret || !walletKeys
+              ? 'Unlock a wallet first.'
+              : !secret.mnemonic && secret.importedPhrases.size === 0
+                ? 'This wallet was imported from a raw hex seed, so it has no Cardano stake key to delegate.'
+                : undefined;
+          const chainReason = !reason && cardanoConfig && !usesKupmios(cardanoConfig)
+            && !cardanoConfig.blockfrostProjectId
+            ? 'No Blockfrost project ID configured. Add one on the Network screen (press n) under Cardano, or set MOTH_BLOCKFROST_PROJECT_ID.'
+            : undefined;
+          const unavailable = async (): Promise<never> => { throw new Error(reason ?? chainReason ?? 'Unavailable'); };
+          const actions = cardanoConfig && secret && walletKeys && networkConfig && !reason
+            ? stakingProps({
+                cardanoConfig,
+                network: networkConfig,
+                walletKeys,
+                activeKey: async () => {
+                  const { resolveActiveCardanoKey } = await import('@shieldedtech/moth-wallet/cardano/accounts');
+                  return resolveActiveCardanoKey(storage, activeWalletName, secret.mnemonic, secret.importedPhrases);
+                },
+                mothHome: mothHome(),
+                log: { info: logs.info, error: logs.error },
+              })
+            : null;
+          return (
+            <Staking
+              {...(reason ? { unavailableReason: reason } : {})}
+              {...(chainReason ? { chainUnavailableReason: chainReason } : {})}
+              loadOverview={actions?.loadOverview ?? unavailable}
+              loadPools={actions?.loadPools ?? unavailable}
+              onClaim={actions?.onClaim ?? unavailable}
+              onDelegate={actions?.onDelegate ?? unavailable}
+              onUndelegate={actions?.onUndelegate ?? unavailable}
+              onWithdraw={actions?.onWithdraw ?? unavailable}
+              onLock={actions?.onLock ?? unavailable}
+              onUnbond={actions?.onUnbond ?? unavailable}
+              onUnlock={actions?.onUnlock ?? unavailable}
+              onPreparePoolRegistration={actions?.onPreparePoolRegistration ?? unavailable}
+              onPreparePoolDeregistration={actions?.onPreparePoolDeregistration ?? unavailable}
               onBack={onBack}
             />
           );
