@@ -5,9 +5,14 @@ name: Mobile
 # where the packages the engine is built from also trigger it. A change runs only the
 # platform it touches; a change to code both apps share runs both.
 #
-# iOS UI tests take about 5 minutes per class, so a pull request runs only the smoke suite
-# (see mobile/ios/scripts/ui-test.sh). Pushes to main, the nightly run and a manual run with
-# suite=full run every class.
+# A pull request builds and unit-tests: the iOS simulator build with its UI test target
+# compiled, the Android APK and its unit tests, and the proof server tests. It runs no UI test
+# and no iOS device build. Those took about 19-39 minutes on iOS (UI tests plus the device build,
+# over 9 runs) and 7 on Android, over the 10 minutes a pull request's
+# checks are budgeted, so they run after merge instead: every UI test class on both
+# platforms, and the device build, on pushes to main and nightly. A manual run picks the iOS
+# suite (smoke by default: two classes; full: every class). A UI regression is therefore caught
+# after merge.
 on:
   pull_request:
     paths:
@@ -20,7 +25,7 @@ on:
         type: choice
         options: [smoke, full]
         default: smoke
-  # Nightly full iOS suite on main; Android is not run.
+  # Nightly: every UI test class on both platforms, and the iOS device build, on main.
   schedule:
     - cron: '17 3 * * *'
   push:
@@ -62,8 +67,8 @@ jobs:
 
       # Both apps are built from mobile/shared (engine page, native prover, ledger WASM build)
       # and the packages the engine is built from, so a change there builds both; the
-      # packages count only on main. A manual run, or a push whose base commit is unknown,
-      # builds both.
+      # packages count only on main. The nightly run, a manual run, or a push whose base commit
+      # is unknown, builds both.
       - name: Classify changed files
         id: filter
         env:
@@ -72,9 +77,7 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           ios=false android=false
-          if [ "$EVENT" = schedule ]; then
-            ios=true
-          elif [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             ios=true android=true
           else
             while IFS= read -r f; do
@@ -98,13 +101,17 @@ jobs:
     if: needs.changes.outputs.ios == 'true'
     # Pinned image: the Xcode and simulator runtimes come from it.
     runs-on: macos-15
-    # The full suite runs about an hour of UI tests on top of the builds.
-    timeout-minutes: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'full')) && 60 || 120 }}
+    # A pull request only builds. 25 minutes leaves room for a cold ledger WASM build and a cold
+    # native build together (about 19.5 minutes, adding up the slowest step times measured), and
+    # still stops a build that has crept far past the budget. The full suite runs about an hour
+    # of UI tests on top of the builds.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || (github.event_name == 'workflow_dispatch' && inputs.suite != 'full') && 60 || 120 }}
     # The image defaults to Xcode 16.4 but ui-test.sh picks its newest simulator, iOS 26.2;
     # Xcode 16.4's XCTest can't hit-test iOS 26 menus, so use the Xcode that matches it.
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      SUITE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'full')) && 'smoke' || 'full' }}
+      # Unused on pull requests, which run no UI test.
+      SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'full' }}
     defaults:
       run:
         working-directory: mobile/ios
@@ -133,6 +140,11 @@ jobs:
       - name: Build packages
         working-directory: .
         run: yarn turbo run build --filter=@shieldedtech/moth-browser... --filter=@shieldedtech/moth-mock-dapp
+
+      # The recovery-phrase scan's own tests take seconds and need no simulator, so they run on
+      # every event, pull requests included. ui-test.sh runs them again before relying on it.
+      - name: Phrase scan tests
+        run: python3 -I scripts/test_phrase_scan.py
 
       - name: Install Rust targets
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown
@@ -167,19 +179,60 @@ jobs:
       - name: Build engine
         run: ../shared/scripts/build-engine.sh
 
+      # Most of the simulator build is cargo compiling the native prover (4-7 minutes cold on CI),
+      # so its target directory is cached, with cargo's downloads. The key covers every local
+      # crate the library is built from, found from its path dependencies (native-cache-key.sh).
+      # An exact match needs the same compiler and sources; otherwise the newest cache for the
+      # compiler is restored. A fresh checkout still makes the repo's own crates look changed, so
+      # cargo recompiles those (about 30 s locally) and reuses every dependency.
+      - name: Native build cache key
+        id: ios-native-key
+        run: ../shared/scripts/native-cache-key.sh ../shared/native/Cargo.toml mobile/ios/scripts/build-native.sh >> "$GITHUB_OUTPUT"
+
+      - name: Restore native build
+        id: ios-native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/ios/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ios-native-${{ steps.ios-native-key.outputs.rustc }}-${{ steps.ios-native-key.outputs.content }}
+          restore-keys: ios-native-${{ steps.ios-native-key.outputs.rustc }}-
+
+      # The app and its UI test target, so a pull request that breaks the tests' code fails here
+      # even though it runs none of them. On main, ui-test.sh builds them again for the booted
+      # simulator, on top of this build.
       - name: Build for simulator
         run: >-
-          xcodebuild build -project Moth.xcodeproj -scheme Moth -configuration Debug
+          xcodebuild build-for-testing -project Moth.xcodeproj -scheme Moth -configuration Debug
           -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData
 
       - name: Build for device
+        if: github.event_name != 'pull_request'
         run: >-
           xcodebuild build -project Moth.xcodeproj -scheme Moth -configuration Release
           -sdk iphoneos -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO
 
+      # After the device build, so the cache holds both targets. Only from main: the simulator
+      # target alone is about 460 MB compressed, and caches saved from other branches would push
+      # main's out of the repository's 10 GB. Other branches restore main's.
+      - name: Save native build
+        if: steps.ios-native-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/ios/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.ios-native-cache.outputs.cache-primary-key }}
+
       # Syncs a fresh wallet on preprod, so it needs the public indexer to be up. $SUITE picks
-      # the smoke or full set of test classes.
+      # the smoke or full set of test classes. Not on pull requests (see the top of this file).
       - name: UI tests (${{ env.SUITE }})
+        if: github.event_name != 'pull_request'
         run: scripts/ui-test.sh
 
       # One .xcresult bundle per class, with the failure screenshots and logs. Artifacts of this
@@ -187,7 +240,7 @@ jobs:
       # at every step. Other classes' screenshots can also show a phrase on the backup screen; none
       # of those wallets is ever funded.
       - name: Upload UI test results
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ios-ui-test-results
@@ -223,7 +276,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # A pull request only builds; 25 minutes covers a cold native-library build.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 90 }}
+    env:
+      # Key inputs as well as build settings: see the native library cache below.
+      NATIVE_ABIS: arm64-v8a x86_64
+      CROSS_VERSION: 0.2.5
     defaults:
       run:
         working-directory: mobile/android
@@ -293,15 +351,69 @@ jobs:
       - name: Bundle engine
         run: scripts/bundle-engine.sh
 
+      # The Rust library takes 8-11 minutes to build cold. Two caches, both keyed on every local
+      # crate it is built from (native-cache-key.sh) and the compiler:
+      # - the built library itself, one .so per ABI, saved from any branch: an exact hit skips
+      #   cross and the build;
+      # - on a miss, cargo's target directory and downloads, restored from the newest cache for
+      #   the compiler so only the repo's own crates recompile. Saved only from main, like the
+      #   iOS one, since a target directory runs to gigabytes.
+      # The library key also carries the ABIs and the cross version, so a change to either
+      # rebuilds. The cross images are pinned to a moving :main tag, which the key does not see; a
+      # stale cache is cleared by changing the build script.
+      - name: Native library cache key
+        id: native-key
+        run: ../shared/scripts/native-cache-key.sh native/Cargo.toml mobile/android/scripts/build-native.sh >> "$GITHUB_OUTPUT"
+
+      - name: Restore native library
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mobile/android/app/src/main/jniLibs
+          key: android-native-lib-${{ steps.native-key.outputs.rustc }}-${{ steps.native-key.outputs.content }}-${{ env.CROSS_VERSION }}-${{ env.NATIVE_ABIS }}
+
+      - name: Restore native build
+        id: native-target-cache
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/android/native/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: android-native-target-${{ steps.native-key.outputs.rustc }}-${{ steps.native-key.outputs.content }}
+          restore-keys: android-native-target-${{ steps.native-key.outputs.rustc }}-
+
       # cross runs the Android NDK in Docker, which the runner provides.
       - name: Install cross
-        run: cargo install cross --locked --version 0.2.5
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: cargo install cross --locked --version "$CROSS_VERSION"
 
-      # arm64-v8a for phones, x86_64 for the emulator the UI tests run on.
+      # arm64-v8a for phones, x86_64 for the emulator the UI tests run on (NATIVE_ABIS, above).
       - name: Build native library
+        if: steps.native-cache.outputs.cache-hit != 'true'
         env:
-          ABIS: arm64-v8a x86_64
+          ABIS: ${{ env.NATIVE_ABIS }}
         run: scripts/build-native.sh
+
+      - name: Save native library
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mobile/android/app/src/main/jniLibs
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Save native build
+        if: steps.native-cache.outputs.cache-hit != 'true' && steps.native-target-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            mobile/android/native/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.native-target-cache.outputs.cache-primary-key }}
 
       # AGP 8.7 needs JDK 17+, and the app targets JVM 17. setup-java sets JAVA_HOME, so the
       # build does not follow the runner image's default JDK when that changes.
@@ -320,12 +432,18 @@ jobs:
       - name: Build APK
         run: gradle assembleDebug
 
+      # The UI tests' own code, so a pull request that breaks it fails here even though it runs
+      # none of them, as the iOS job's build-for-testing does.
+      - name: Build UI tests
+        run: gradle assembleDebugAndroidTest
+
       - name: Unit tests
         run: gradle testDebugUnitTest
 
       # The emulator needs hardware virtualisation, which the Linux runners have but do not
       # expose to the runner user by default.
       - name: Enable KVM
+        if: github.event_name != 'pull_request'
         working-directory: .
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -334,13 +452,14 @@ jobs:
 
       # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on
       # it. Like the iOS tests, they sync a fresh wallet on preprod, so they need the public
-      # indexer to be up.
+      # indexer to be up. Not on pull requests (see the top of this file).
       - name: UI tests
+        if: github.event_name != 'pull_request'
         run: scripts/ui-test.sh
 
       # Screenshot and Gradle reports per failed class, logcat and the emulator log.
       - name: Upload UI test results
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: android-ui-test-results

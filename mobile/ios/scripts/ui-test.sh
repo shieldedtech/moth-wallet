@@ -7,8 +7,9 @@
 #   SUITE=smoke scripts/ui-test.sh                  (default: full)
 #   TESTS="LifecycleTests IsolationTests" scripts/ui-test.sh
 #
-# Each class takes about 5 minutes on CI, so pull requests run only the smoke suite: the core
-# wallet flow and the DApp connector. The full suite runs on main, nightly and on demand.
+# Each class takes about 5 minutes on CI. Pull requests run none: their checks are budgeted at
+# 10 minutes, which the build alone nearly fills. The full suite runs on main and nightly; a
+# manual run picks smoke (the core wallet flow and the DApp connector) or full.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SMOKE="OnboardingTests ConnectorTests"
@@ -32,7 +33,7 @@ case " $CLASSES " in *" IsolationTests "*)
 esac
 
 # The leak check is only as good as the scan, so test the scan before relying on it. It takes
-# seconds, so it runs in every suite, including the smoke suite pull requests get.
+# seconds, so it runs in every suite. CI also runs it on pull requests, which run no UI test.
 python3 -I scripts/test_phrase_scan.py
 
 SIM=$(xcrun simctl list devices available -j | python3 -I -c "
