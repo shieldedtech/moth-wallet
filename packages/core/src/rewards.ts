@@ -1,7 +1,10 @@
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import { createMidnightProvider } from './providers/midnight-provider.js';
+import { compactLength, RuntimeApiUnavailableError, stateCall, u128 } from './network/runtime-api.js';
 import { InvalidInputError, NetworkError, WalletError } from './types/errors.js';
 import type { NetworkConfig } from './types/network.js';
+
+export { RuntimeApiUnavailableError };
 
 /**
  * Block rewards on Midnight: what the ledger owes this wallet's unshielded
@@ -30,58 +33,8 @@ export function rewardsAddressOf(unshieldedSecret: Uint8Array): string {
   return ledgerV9.addressFromKey(ledgerV9.signatureVerifyingKey(signingKey(unshieldedSecret)));
 }
 
-function httpUrl(nodeUrl: string): string {
-  return nodeUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
-}
-
-/** SCALE's compact length prefix, for the short byte vectors passed here. */
-function compactLength(length: number): string {
-  if (length < 64) return (length << 2).toString(16).padStart(2, '0');
-  if (length < 16_384) {
-    const value = (length << 2) | 1;
-    return Buffer.from([value & 0xff, value >> 8]).toString('hex');
-  }
-  throw new InvalidInputError('Argument too long for this call.');
-}
-
 /** `LedgerApiError::BeneficiaryNotFound`'s SCALE variant index (midnight-node `ledger/src/ledger_9/types.rs`). */
 const BENEFICIARY_NOT_FOUND = 12;
-
-/** A runtime API this node's runtime does not have, such as one only a feature build carries. */
-export class RuntimeApiUnavailableError extends NetworkError {
-  constructor(method: string) {
-    super(`The node's runtime has no ${method}.`);
-    this.name = 'RuntimeApiUnavailableError';
-  }
-}
-
-/** One runtime API call at the node's best block; the SCALE-encoded result. */
-async function stateCall(network: NetworkConfig, method: string, argsHex: string): Promise<Buffer> {
-  const url = httpUrl(network.nodeUrl);
-  let body: { result?: string; error?: { message?: string } };
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'state_call', params: [method, `0x${argsHex}`] }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    body = (await response.json()) as typeof body;
-  } catch (err) {
-    throw new NetworkError(`Could not reach the node at ${url}.`, err);
-  }
-  if (!body.result) {
-    const message = body.error?.message ?? 'no result';
-    if (/not found/i.test(message) && message.includes(method)) throw new RuntimeApiUnavailableError(method);
-    throw new NetworkError(`The node could not answer ${method}: ${message}.`);
-  }
-  return Buffer.from(body.result.slice(2), 'hex');
-}
-
-/** A little-endian u128. */
-function u128(bytes: Buffer): bigint {
-  return bytes.subarray(0, 16).reduceRight((value, byte) => (value << 8n) | BigInt(byte), 0n);
-}
 
 /**
  * Block rewards the ledger owes `address` (32 bytes hex), in STARs, read

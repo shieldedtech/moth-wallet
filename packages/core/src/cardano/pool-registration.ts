@@ -3,7 +3,7 @@ import { InvalidInputError, WalletError } from '../types/errors.js';
 import { blueprintValidator } from './blueprint.js';
 import { NIGHT_REGISTRATION_TITLE } from './locks.js';
 import { scanUtxosWithUnit } from './scan.js';
-import type { CardanoSession } from './session.js';
+import type { CardanoReader, CardanoSession } from './session.js';
 import { normalizePoolId, readStakeAccount } from './staking.js';
 
 /**
@@ -118,7 +118,7 @@ function crchLess(a: string, b: string): boolean {
   return a.length === b.length ? a < b : a.length < b.length;
 }
 
-async function registrationContracts(session: CardanoSession) {
+async function registrationContracts(session: CardanoReader) {
   const { validatorToAddress, validatorToRewardAddress } = await import('@lucid-evolution/lucid');
   const validator = blueprintValidator(session.config, NIGHT_REGISTRATION_TITLE);
   return {
@@ -129,7 +129,7 @@ async function registrationContracts(session: CardanoSession) {
   };
 }
 
-async function readSet(session: CardanoSession, address: string, hash: string): Promise<SetNode[]> {
+async function readSet(session: CardanoReader, address: string, hash: string): Promise<SetNode[]> {
   const { Constr, Data } = await import('@lucid-evolution/lucid');
   const nodes: SetNode[] = [];
   for (const output of await scanUtxosWithUnit(session, address, hash)) {
@@ -156,6 +156,34 @@ async function readSet(session: CardanoSession, address: string, hash: string): 
     throw new PoolRegistrationError('The NIGHT registration set has no single Tail; it is not initialized.');
   }
   return nodes;
+}
+
+/** A pool's active registration in the NIGHT registration set, as Cardano holds it. */
+export interface PoolRegistrationView {
+  /** The pool's cold key hash, hex. */
+  readonly poolId: string;
+  readonly crossChainKey: string;
+  /** The Midnight address paid the operator's rewards, 32 bytes hex. */
+  readonly rewardAddress: string;
+  /** STAR per Cardano epoch the operator takes before the margin. */
+  readonly fixedCost: bigint;
+}
+
+/**
+ * The pools with an active registration in the set. That is what Cardano holds;
+ * whether Midnight admitted it (its signatures and keys) is `readAdmittedPools`.
+ */
+export async function readPoolRegistrations(reader: CardanoReader): Promise<PoolRegistrationView[]> {
+  const contracts = await registrationContracts(reader);
+  return (await readSet(reader, contracts.address, contracts.hash))
+    .filter((n) => n.kind === 'Registration' && n.active)
+    .map((n) => ({
+      poolId: n.poolId,
+      crossChainKey: n.crch,
+      // Registration { …, reward_address (9), fixed_cost (10), attributes }
+      rewardAddress: n.datum.fields[9] as string,
+      fixedCost: n.datum.fields[10] as bigint,
+    }));
 }
 
 /** In the pool list: the Tail and active Registrations. */

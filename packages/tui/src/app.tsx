@@ -836,29 +836,29 @@ export function App({ networkId: networkIdProp }: AppProps) {
           const secret = wallet.getActiveCardano();
           const walletKeys = wallet.getActiveWalletKeys();
           const activeWalletName = wallet.activeWallet?.name ?? '';
-          // The same split as the Cardano screen: no account at all, or an
-          // account whose chain cannot be read yet.
-          const reason = !cardanoConfig
-            ? 'Cardano configuration could not be loaded — see the logs screen.'
-            : !secret || !walletKeys
-              ? 'Unlock a wallet first.'
-              : !secret.mnemonic && secret.importedPhrases.size === 0
-                ? 'This wallet was imported from a raw hex seed, so it has no Cardano stake key to delegate.'
-                : undefined;
-          const chainReason = !reason && cardanoConfig && !usesKupmios(cardanoConfig)
+          // Midnight's side needs only the unlocked keys. The Cardano side also
+          // needs a Cardano account, which a wallet imported from a raw seed does
+          // not have; the screen then offers seeing and claiming rewards only.
+          const reason = !walletKeys || !networkConfig ? 'Unlock a wallet first.' : undefined;
+          const hasCardano = Boolean(cardanoConfig && secret && (secret.mnemonic || secret.importedPhrases.size > 0));
+          const chainReason = !reason && hasCardano && cardanoConfig && !usesKupmios(cardanoConfig)
             && !cardanoConfig.blockfrostProjectId
             ? 'No Blockfrost project ID configured. Add one on the Network screen (press n) under Cardano, or set MOTH_BLOCKFROST_PROJECT_ID.'
             : undefined;
           const unavailable = async (): Promise<never> => { throw new Error(reason ?? chainReason ?? 'Unavailable'); };
-          const actions = cardanoConfig && secret && walletKeys && networkConfig && !reason
+          const actions = walletKeys && networkConfig && !reason
             ? stakingProps({
-                cardanoConfig,
+                cardano: hasCardano && cardanoConfig && secret
+                  ? {
+                      config: cardanoConfig,
+                      activeKey: async () => {
+                        const { resolveActiveCardanoKey } = await import('@shieldedtech/moth-wallet/cardano/accounts');
+                        return resolveActiveCardanoKey(storage, activeWalletName, secret.mnemonic, secret.importedPhrases);
+                      },
+                    }
+                  : null,
                 network: networkConfig,
                 walletKeys,
-                activeKey: async () => {
-                  const { resolveActiveCardanoKey } = await import('@shieldedtech/moth-wallet/cardano/accounts');
-                  return resolveActiveCardanoKey(storage, activeWalletName, secret.mnemonic, secret.importedPhrases);
-                },
                 mothHome: mothHome(),
                 log: { info: logs.info, error: logs.error },
               })

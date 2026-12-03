@@ -18,6 +18,7 @@ import {
   locksFor,
   parsePoolInput,
   parseSixDecimals,
+  yesNo,
   type ActionItem,
   type LockView,
   type PoolView,
@@ -498,18 +499,30 @@ export function Staking(props: StakingProps) {
             <Text bold>{mode.action === 'delegate' ? 'Delegate to which pool?' : 'Lock for which pool?'}</Text>
             <Box marginTop={1} flexDirection="column">
               {mode.pools.length === 0 && <Text dimColor>No pools found; press h to enter one.</Text>}
+              {mode.pools.length > 0 && (
+                <Text dimColor>
+                  {`  ${'pool'.padEnd(58)}${'margin'.padEnd(8)}${'fixed ADA'.padEnd(11)}${'fixed NIGHT'.padEnd(13)}${'on Cardano'.padEnd(12)}Midnight`}
+                </Text>
+              )}
               {mode.pools.map((p, i) => {
                 const hi = i === cursor;
+                const candidate = p.registeredOnCardano && p.admitted !== false;
                 return (
                   <Box key={p.poolId}>
-                    <Text color={hi ? 'cyan' : undefined} bold={hi}>{`${hi ? '› ' : '  '}${p.poolId}`}</Text>
-                    <Text dimColor>{`  margin ${p.margin}, cost ${lovelaceToAda(p.cost)} ADA`}</Text>
+                    <Text color={hi ? 'cyan' : undefined} bold={hi}>{`${hi ? '› ' : '  '}${p.poolId.padEnd(58)}`}</Text>
+                    <Text dimColor={!candidate}>
+                      {`${p.margin.padEnd(8)}${lovelaceToAda(p.cost).padEnd(11)}${(p.fixedNight === null ? '-' : formatSixDecimals(p.fixedNight)).padEnd(13)}${yesNo(p.registeredOnCardano).padEnd(12)}${yesNo(p.admitted)}`}
+                    </Text>
                   </Box>
                 );
               })}
             </Box>
+            <Box marginTop={1} flexDirection="column">
+              <Text dimColor>fixed ADA: Cardano's, paid by ADA delegators there. fixed NIGHT: Midnight's, per Cardano epoch.</Text>
+              <Text dimColor>The margin applies on both. Midnight: whether it admitted the pool's registration.</Text>
+            </Box>
             {mode.action === 'lock' && (
-              <Box marginTop={1}><Text dimColor>A lock needs a pool registered for Midnight.</Text></Box>
+              <Box marginTop={1}><Text dimColor>A lock needs a pool registered on Cardano for Midnight.</Text></Box>
             )}
           </Box>
         );

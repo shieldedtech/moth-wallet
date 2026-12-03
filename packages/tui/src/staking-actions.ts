@@ -10,11 +10,18 @@ import type { PreparedPoolRegistration, StakingActionResult } from './screens/st
 import type { StakingOverview } from './screens/staking-model.js';
 
 export interface StakingDeps {
-  readonly cardanoConfig: CardanoNetworkConfig;
+  /**
+   * The Cardano side: the network's config and the active account's phrase and
+   * CIP-1852 index, read at the moment of use. Null for a wallet with no Cardano
+   * keys (imported from a raw seed) or a network with no Cardano: the screen then
+   * offers only what Midnight's side needs, seeing and claiming rewards.
+   */
+  readonly cardano: {
+    readonly config: CardanoNetworkConfig;
+    readonly activeKey: () => Promise<{ mnemonic: string; accountIndex: number; account: { label: string } }>;
+  } | null;
   readonly network: NetworkConfig;
   readonly walletKeys: WalletKeys;
-  /** The active Cardano account's phrase and CIP-1852 index, read at the moment of use. */
-  readonly activeKey: () => Promise<{ mnemonic: string; accountIndex: number; account: { label: string } }>;
   /** Where moth keeps its files; unsigned pool registrations are written under it. */
   readonly mothHome: string;
   readonly log: { info: (m: string) => void; error: (m: string) => void };
@@ -23,13 +30,15 @@ export interface StakingDeps {
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function stakingProps(deps: StakingDeps) {
-  const { cardanoConfig, network, walletKeys, activeKey, log } = deps;
+  const { cardano, network, walletKeys, log } = deps;
+  const NO_CARDANO = 'This wallet has no Cardano keys: it was imported from a raw seed.';
 
   /** One short-lived Cardano session per call, as the Cardano screen does: a stale UTxO cache builds on spent inputs. */
   const session = async <T>(fn: (s: CardanoSession) => Promise<T>): Promise<T> => {
+    if (!cardano) throw new Error(NO_CARDANO);
     const { withCardanoSession } = await import('@shieldedtech/moth-wallet/cardano');
-    const { mnemonic, accountIndex } = await activeKey();
-    return withCardanoSession(mnemonic, cardanoConfig, fn, accountIndex);
+    const { mnemonic, accountIndex } = await cardano.activeKey();
+    return withCardanoSession(mnemonic, cardano.config, fn, accountIndex);
   };
 
   const run = async (label: string, fn: (s: CardanoSession) => Promise<string>): Promise<StakingActionResult> => {
@@ -89,24 +98,24 @@ export function stakingProps(deps: StakingDeps) {
   return {
     loadOverview: async (): Promise<StakingOverview> => {
       const core = await import('@shieldedtech/moth-wallet');
-      const cardano = await import('@shieldedtech/moth-wallet/cardano');
+      const api = await import('@shieldedtech/moth-wallet/cardano');
       const rewardAddress = await ownRewardAddress();
 
-      const { delegation, locks, stakeKeyHash } = await session(async (s) => {
-        const stake = await cardano.readStakeAccount(s).then(
+      const cardanoSide = cardano ? await session(async (s) => {
+        const stake = await api.readStakeAccount(s).then(
           async (a) => ({
             stakeAddress: s.addresses.rewardAddress,
             stakeKeyHash: s.addresses.stakeKeyHash,
             registered: a.registered,
-            poolId: a.poolId ? await cardano.poolIdHex(a.poolId) : null,
+            poolId: a.poolId ? await api.poolIdHex(a.poolId) : null,
             rewards: a.rewards,
           }),
           (err: unknown) => ({ error: message(err) }),
         );
         let lockList: StakingOverview['locks'] = null;
-        if (cardanoConfig.staking) {
+        if (cardano?.config.staking) {
           try {
-            lockList = (await cardano.listDelegationLocks(s)).map((l) => ({
+            lockList = (await api.listDelegationLocks(s)).map((l) => ({
               ref: `${l.txHash}#${l.outputIndex}`,
               poolId: l.poolId,
               rewardAddress: l.rewardAddress,
@@ -119,7 +128,10 @@ export function stakingProps(deps: StakingDeps) {
           }
         }
         return { delegation: stake, locks: lockList, stakeKeyHash: s.addresses.stakeKeyHash };
-      });
+      }) : null;
+      const delegation: StakingOverview['delegation'] = cardanoSide?.delegation ?? { error: NO_CARDANO };
+      const locks = cardanoSide?.locks ?? null;
+      const stakeKeyHash = cardanoSide?.stakeKeyHash ?? null;
 
       let midnight: StakingOverview['midnight'];
       try {
@@ -127,8 +139,12 @@ export function stakingProps(deps: StakingDeps) {
         let escrow: bigint | null = null;
         let escrowNote: string | undefined;
         try {
-          escrow = await core.readEscrowBalance(network, stakeKeyHash);
-          if (escrow > 0n) escrowNote = 'Released to the reward address of a lock you own for the pool, a few minutes after one exists.';
+          if (!stakeKeyHash) {
+            escrowNote = 'Escrow is kept per Cardano stake key, and this wallet has none.';
+          } else {
+            escrow = await core.readEscrowBalance(network, stakeKeyHash);
+            if (escrow > 0n) escrowNote = 'Released to the reward address of a lock you own for the pool, a few minutes after one exists.';
+          }
         } catch (err) {
           escrowNote = err instanceof core.RuntimeApiUnavailableError
             ? 'This network has no NIGHT staking, so nothing is held in escrow.'
@@ -142,12 +158,17 @@ export function stakingProps(deps: StakingDeps) {
     },
 
     loadPools: async () => {
-      const { listStakePools } = await import('@shieldedtech/moth-wallet/cardano');
-      return (await listStakePools(cardanoConfig)).map((p) => ({
-        poolId: p.hash,
+      if (!cardano) throw new Error(NO_CARDANO);
+      const { listMidnightPools, withCardanoReader } = await import('@shieldedtech/moth-wallet/cardano');
+      const { pools } = await withCardanoReader(cardano.config, (reader) => listMidnightPools(reader, network));
+      return pools.map((p) => ({
+        poolId: p.poolId,
         margin: `${p.margin[0]}/${p.margin[1]}`,
-        cost: p.cost,
-        pledge: p.pledge,
+        cost: p.fixedCostLovelace,
+        pledge: p.pledgeLovelace,
+        registeredOnCardano: p.registeredOnCardano,
+        admitted: p.admitted,
+        fixedNight: p.fixedCostStars,
       }));
     },
 

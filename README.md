@@ -517,7 +517,7 @@ masked everywhere it is shown back.
 | `moth cardano delegate <pool>` | Delegate the account's ADA to a pool, `pool1…` or its cold key hash in hex, registering the stake key (and paying its deposit) first if needed |
 | `moth cardano withdraw-rewards` | Withdraw the Cardano staking rewards to the account's address |
 | `moth cardano undelegate` | Withdraw any rewards and deregister the stake key, which ends the delegation and refunds the deposit |
-| `moth cardano pools` | The registered stake pools, with their hex ids and terms (networks read through Ogmios only) |
+| `moth cardano pools` | The registered stake pools (networks read through Ogmios only): hex id, margin (Cardano's, which Midnight's reward split uses too), Cardano fixed cost in ADA, Midnight fixed cost in NIGHT, whether the NIGHT registration set on Cardano holds a registration for the pool, and whether Midnight admitted it |
 | `moth cardano lock --pool <pool> [--reward-address <mn_addr…>] [--cnight <n>]` | Create a NIGHT staking delegation lock, owned by the account's stake key, naming a pool registered for Midnight and where its Midnight rewards are paid (default: this wallet's unshielded address). Without `--cnight` it only names where the account's ADA delegation is paid |
 | `moth cardano locks [--all]` | The account's delegation locks: pool, reward address, cNIGHT and whether they stake, unbond or can be unlocked |
 | `moth cardano unbond <tx#ix>` | Unbond a cNIGHT lock: it stops counting at once and can be unlocked after the unbonding delay |

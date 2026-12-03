@@ -43,12 +43,25 @@ export interface StakingOverview {
   readonly locks: readonly LockView[] | null;
 }
 
-/** A pool to pick from. */
+/** A pool to pick from, with its Midnight standing. */
 export interface PoolView {
   readonly poolId: string;
+  /** Cardano's margin, which Midnight's reward split uses too, as `n/d`. */
   readonly margin: string;
+  /** Cardano's fixed cost per epoch, lovelace: what ADA delegators pay on Cardano. */
   readonly cost: bigint;
   readonly pledge: bigint;
+  /** An active registration in the NIGHT registration set on Cardano. */
+  readonly registeredOnCardano: boolean;
+  /** Midnight admitted that registration; null when unknown. */
+  readonly admitted: boolean | null;
+  /** Midnight's fixed cost per Cardano epoch, STAR; null without a registration. */
+  readonly fixedNight: bigint | null;
+}
+
+/** "yes", "-" or "?" for a pool column. */
+export function yesNo(value: boolean | null): string {
+  return value === null ? '?' : value ? 'yes' : '-';
 }
 
 export type StakingAction =

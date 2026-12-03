@@ -46,7 +46,9 @@ function props(over: Partial<Parameters<typeof Staking>[0]> = {}) {
   const ok = async () => ({ success: true as const, txHash: 'f'.repeat(64) });
   return {
     loadOverview: vi.fn(async () => OVERVIEW),
-    loadPools: vi.fn(async () => [{ poolId: POOL, margin: '1/4', cost: 0n, pledge: 0n }]),
+    loadPools: vi.fn(async () => [
+      { poolId: POOL, margin: '1/4', cost: 0n, pledge: 0n, registeredOnCardano: true, admitted: true, fixedNight: 13_000_000n },
+    ]),
     onClaim: vi.fn(ok), onDelegate: vi.fn(ok), onUndelegate: vi.fn(ok), onWithdraw: vi.fn(ok),
     onLock: vi.fn(ok), onUnbond: vi.fn(ok), onUnlock: vi.fn(ok),
     onPreparePoolRegistration: vi.fn(async (): Promise<PreparedPoolRegistration> => { throw new Error('unused'); }),
@@ -102,7 +104,11 @@ describe('Staking screen', () => {
     await settle();
     await t.press(DOWN, ENTER); // Move delegation
     await settle();
-    expect(t.take()).toContain('Delegate to which pool?');
+    const picker = t.take();
+    expect(picker).toContain('Delegate to which pool?');
+    // Cardano margin and fixed ADA, Midnight's fixed NIGHT, registration and admission.
+    expect(picker).toMatch(/fixed ADA\s+fixed NIGHT\s+on Cardano\s+Midnight/);
+    expect(picker).toMatch(new RegExp(`${POOL}\\s+1/4\\s+0\\s+13\\s+yes\\s+yes`));
     await t.press(ENTER, ENTER); // pick, confirm
     await settle();
     expect(p.onDelegate).toHaveBeenCalledWith(POOL);
@@ -119,13 +125,14 @@ describe('Staking screen', () => {
     await settle();
     // Register pool is the fifth action here: claim, move delegation, lock, unbond, undelegate, register pool.
     await t.press(DOWN, DOWN, DOWN, DOWN, DOWN, ENTER);
-    await t.press(...POOL, ENTER, ...'/tmp/signatures.json', ENTER, ...'10', ENTER, ENTER);
+    // Each field as one chunk, as a paste arrives; Enter on its own, as a keypress does.
+    await t.press(POOL, ENTER, '/tmp/signatures.json', ENTER, '10', ENTER, ENTER);
     await settle();
     expect(p.onPreparePoolRegistration).toHaveBeenCalledWith({ pool: POOL, signaturesPath: '/tmp/signatures.json', fixedCost: 10_000_000n });
     const screen = t.take();
     expect(screen).toContain('/home/x/.moth/cardano/unsigned/create.json');
     expect(screen).toContain("sign with the pool's cold key");
-    await t.press(...'ab'.repeat(32));
+    await t.press('ab'.repeat(32));
     expect(t.take()).not.toContain('abab');
     await t.press(ENTER);
     await settle();

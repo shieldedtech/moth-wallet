@@ -17,6 +17,7 @@ export * from './cardano/registration.js';
 export * from './cardano/staking.js';
 export * from './cardano/locks.js';
 export * from './cardano/pool-registration.js';
+export * from './cardano/midnight-pools.js';
 export * from './cardano/send.js';
 export * from './cardano/cip30.js';
 export * from './cardano/status.js';

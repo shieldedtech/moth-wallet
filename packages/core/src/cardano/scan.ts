@@ -2,7 +2,7 @@ import type { UTxO } from '@lucid-evolution/lucid';
 import { NetworkError } from '../types/errors.js';
 import { blockfrostUtxoToUtxo, fetchUtxosWithUnit, type BlockfrostUtxo } from './blockfrost.js';
 import { usesKupmios } from './network.js';
-import type { CardanoSession } from './session.js';
+import type { CardanoReader } from './session.js';
 
 /**
  * One output found by a scan: its reference and inline datum, read without
@@ -26,7 +26,7 @@ export interface ScannedOutput {
  * address in one request, so Lucid's own provider does there.
  */
 export async function scanUtxosWithUnit(
-  session: CardanoSession,
+  session: CardanoReader,
   address: string,
   unit: string,
 ): Promise<ScannedOutput[]> {
@@ -61,7 +61,7 @@ export async function scanUtxosWithUnit(
  * answer throws: reading it as "not there" would let a caller act as if the
  * output did not exist, `register` minting a second registration for one.
  */
-async function blockfrostRowUtxo(session: CardanoSession, row: BlockfrostUtxo): Promise<UTxO> {
+async function blockfrostRowUtxo(session: CardanoReader, row: BlockfrostUtxo): Promise<UTxO> {
   if (!row.reference_script_hash) return blockfrostUtxoToUtxo(row);
   const [utxo] = await session.lucid.utxosByOutRef([
     { txHash: row.tx_hash, outputIndex: row.output_index },

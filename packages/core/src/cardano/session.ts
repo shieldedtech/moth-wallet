@@ -90,6 +90,9 @@ export interface CardanoSession {
   readonly config: CardanoNetworkConfig;
 }
 
+/** What reading the chain needs: a session without a wallet, as `withCardanoReader` opens. */
+export type CardanoReader = Pick<CardanoSession, 'lucid' | 'config'>;
+
 /**
  * Open a Lucid session with the wallet selected, run `fn`, and tear the session
  * down. The chain is read through Kupo and Ogmios when the network has them
@@ -105,39 +108,8 @@ export async function withCardanoSession<T>(
   fn: (session: CardanoSession) => Promise<T>,
   accountIndex: number = DEFAULT_CARDANO_ACCOUNT_INDEX,
 ): Promise<T> {
-  const kupmios = usesKupmios(config);
-  if (!kupmios && !config.blockfrostProjectId) throw new BlockfrostKeyMissingError();
-
-  const { Lucid, Blockfrost, Kupmios } = await import('@lucid-evolution/lucid');
   const addresses = await deriveCardanoAddresses(mnemonic, config, accountIndex);
-
-  let lucid: LucidEvolution;
-  if (kupmios) {
-    if (config.network === 'Custom') await loadCustomSlotConfig(config.ogmiosUrl);
-    try {
-      // Preset, so Lucid never asks Kupmios: see ogmiosProtocolParameters.
-      lucid = await Lucid(new Kupmios(config.kupoUrl, config.ogmiosUrl), config.network, {
-        presetProtocolParameters: await ogmiosProtocolParameters(config.ogmiosUrl),
-      });
-    } catch (err) {
-      throw new NetworkError(
-        `Could not reach Kupo at ${config.kupoUrl} or Ogmios at ${config.ogmiosUrl}.`,
-        err,
-      );
-    }
-  } else {
-    try {
-      lucid = await Lucid(
-        new Blockfrost(config.blockfrostUrl!, config.blockfrostProjectId),
-        config.network,
-      );
-    } catch (err) {
-      throw new NetworkError(
-        `Could not reach Blockfrost at ${config.blockfrostUrl}. Check the URL and project id.`,
-        err,
-      );
-    }
-  }
+  const lucid = await openLucid(config);
 
   // Must match the index the addresses above were derived at, or the session
   // would sign for one account while reporting another's address.
@@ -260,4 +232,53 @@ export async function ogmiosProtocolParameters(ogmiosUrl: string): Promise<Proto
       PlutusV3: [...p.plutusCostModels['plutus:v3']],
     },
   };
+}
+
+/** A Lucid instance on the network's provider, no wallet selected. */
+async function openLucid(config: CardanoNetworkConfig): Promise<LucidEvolution> {
+  const kupmios = usesKupmios(config);
+  if (!kupmios && !config.blockfrostProjectId) throw new BlockfrostKeyMissingError();
+
+  const { Lucid, Blockfrost, Kupmios } = await import('@lucid-evolution/lucid');
+
+  let lucid: LucidEvolution;
+  if (kupmios) {
+    if (config.network === 'Custom') await loadCustomSlotConfig(config.ogmiosUrl);
+    try {
+      // Preset, so Lucid never asks Kupmios: see ogmiosProtocolParameters.
+      lucid = await Lucid(new Kupmios(config.kupoUrl, config.ogmiosUrl), config.network, {
+        presetProtocolParameters: await ogmiosProtocolParameters(config.ogmiosUrl),
+      });
+    } catch (err) {
+      throw new NetworkError(
+        `Could not reach Kupo at ${config.kupoUrl} or Ogmios at ${config.ogmiosUrl}.`,
+        err,
+      );
+    }
+  } else {
+    try {
+      lucid = await Lucid(
+        new Blockfrost(config.blockfrostUrl!, config.blockfrostProjectId),
+        config.network,
+      );
+    } catch (err) {
+      throw new NetworkError(
+        `Could not reach Blockfrost at ${config.blockfrostUrl}. Check the URL and project id.`,
+        err,
+      );
+    }
+  }
+
+  return lucid;
+}
+
+/**
+ * Read the chain without a wallet: for what needs no keys, such as listing pools
+ * and the registration set.
+ */
+export async function withCardanoReader<T>(
+  config: CardanoNetworkConfig,
+  fn: (reader: CardanoReader) => Promise<T>,
+): Promise<T> {
+  return fn({ lucid: await openLucid(config), config });
 }
