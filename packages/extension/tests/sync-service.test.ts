@@ -31,6 +31,23 @@ vi.mock('../lib/background/approvals', () => ({ hasPendingApproval: () => hasPen
 
 vi.mock('../lib/background/keepalive', () => ({ acquireKeepalive: vi.fn(), releaseKeepalive: vi.fn() }));
 
+// The idle path reads auto-lock and the session. Defaults: a timeout, and locked.
+const getSettings = vi.fn<() => Promise<{ autoLockMinutes: number | null }>>();
+const getSession = vi.fn<() => Promise<unknown>>();
+const getNetworkConfig = vi.fn<() => Promise<unknown>>();
+vi.mock('../lib/background/settings', () => ({
+  getSettings: () => getSettings(),
+  getNetworkConfig: () => getNetworkConfig(),
+}));
+vi.mock('../lib/background/session', () => ({ getSession: () => getSession() }));
+
+function resetIdleDeps(): void {
+  getSettings.mockReset().mockResolvedValue({ autoLockMinutes: 60 });
+  getSession.mockReset().mockResolvedValue(null);
+  getNetworkConfig.mockReset().mockResolvedValue({ id: 'preprod' });
+}
+resetIdleDeps();
+
 const TEARDOWN_DELAY_MS = 10_000;
 
 function fakePort() {
@@ -69,6 +86,7 @@ describe('sync-service teardown', () => {
     close.mockReset().mockResolvedValue(undefined);
     syncEnsure.mockReset().mockResolvedValue(undefined);
     hasPendingApproval.mockReset().mockReturnValue(false);
+    resetIdleDeps();
     sync = await import('../lib/background/sync-service');
   });
 
@@ -220,6 +238,78 @@ describe('sync-service teardown', () => {
 
     expect(syncStop).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
+  });
+
+  describe('with auto-lock set to never', () => {
+    const session = { seedHex: 'ab'.repeat(32), walletName: 'Account-2' };
+
+    beforeEach(() => {
+      getSettings.mockResolvedValue({ autoLockMinutes: null });
+      getSession.mockResolvedValue(session);
+    });
+
+    it('keeps an unlocked wallet syncing after its last window closes', async () => {
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncStop).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('still exits once the wallet is locked', async () => {
+      getSession.mockResolvedValue(null);
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the settings cannot be read', async () => {
+      getSettings.mockRejectedValue(new Error('storage unavailable'));
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    // A restarted service worker has no currentKey, so balance emissions from the
+    // still-running engine would not be saved until it re-attaches.
+    it('reconcileStartup re-attaches to the running sync instead of closing it', async () => {
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(syncEnsure).toHaveBeenCalledWith(expect.objectContaining({ walletName: 'Account-2' }));
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('does not re-ensure a sync this worker already started', async () => {
+      vi.useFakeTimers();
+      await sync.startSync(session as never, { id: 'preprod' } as never);
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+    });
   });
 });
 

@@ -13,7 +13,8 @@ import { offscreen } from './offscreen-client';
 import { acquireKeepalive, releaseKeepalive } from './keepalive';
 import { hasPendingApproval } from './approvals';
 import { record as recordTiming } from './timings';
-import type { Session } from './session';
+import { getSession, type Session } from './session';
+import { getNetworkConfig, getSettings } from './settings';
 
 const SNAPSHOT_KEY = 'balances.snapshot';
 // Which `${networkId}/${walletName}` the stored snapshot belongs to. Persisted
@@ -46,7 +47,7 @@ let syncHoldSince: number | null = null;
 
 // When the extension goes fully idle we don't just stop sync — we close the
 // offscreen document too, so the worker + WASM heap exit with it and the SW
-// suspends (~30s later). A short debounce absorbs port flaps (panel toggle,
+// suspends (~30s later). Auto-lock "never" keeps an unlocked wallet syncing instead. A short debounce absorbs port flaps (panel toggle,
 // reload) without thrashing the worker/WASM init; resume from the IDB cache is
 // cheap. See teardown().
 const TEARDOWN_DELAY_MS = 10_000;
@@ -324,8 +325,25 @@ function maybeScheduleTeardown(): void {
   cancelTeardown();
   teardownTimer = setTimeout(() => {
     teardownTimer = null;
-    if (idle()) void teardown();
+    if (idle()) void settleIdle();
   }, TEARDOWN_DELAY_MS);
+}
+
+// The unlocked session that keeps syncing with no window open, which only auto-lock
+// "never" allows: that setting already keeps the seed in memory indefinitely.
+async function sessionThatKeepsSyncing(): Promise<Session | null> {
+  if ((await getSettings()).autoLockMinutes !== null) return null;
+  return getSession();
+}
+
+// An idle wallet exits unless it keeps syncing, in which case a service worker that
+// restarted re-attaches so balance snapshots keep being saved. Exiting is the fallback.
+async function settleIdle(): Promise<void> {
+  const session = await sessionThatKeepsSyncing().catch(() => null);
+  if (!idle()) return;
+  if (!session) return teardown();
+  if (currentKey !== null) return;
+  await startSync(session, await getNetworkConfig()).catch(() => {});
 }
 
 // Full exit: stop the sync engine (awaits its final sync-state save to IDB),
@@ -355,9 +373,9 @@ export async function teardown(opts?: { force?: boolean }): Promise<void> {
 // gap in event traffic does it); this instance then starts with an empty ports
 // set that nothing ever prunes to zero — so without this check a wallet whose
 // panel closed during the gap would keep syncing, seed in worker memory, with
-// no window open. Scheduling the normal debounced teardown covers it: a
-// surviving panel reconnects its port within ~1s (see usePanelEvents), which
-// cancels the timer, and teardown() re-verifies idleness before closing.
+// no window open, even where auto-lock is not "never". Scheduling the normal
+// debounced teardown covers it: a surviving panel reconnects its port within ~1s
+// (see usePanelEvents), which cancels the timer, and settleIdle() decides.
 export function reconcileStartup(): void {
   maybeScheduleTeardown();
 }

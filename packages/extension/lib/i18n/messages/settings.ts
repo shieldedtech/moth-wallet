@@ -48,7 +48,7 @@ export const settings = {
   settings_rebuildShieldedError: 'Could not rebuild. Try again.',
   settings_sectionSecurity: 'Security',
   settings_autoLock: 'Auto-lock',
-  settings_autoLockDemo: 'The wallet never locks itself on its own.',
+  settings_autoLockDemo: 'The wallet never locks itself, and keeps syncing after you close it.',
   settings_autoLockDescription: 'Lock and require your password after inactivity. A sync you are watching can delay this by up to 30 minutes.',
   settings_autoLockAria: 'Auto-lock timeout',
   settings_autoLock1Minute: '1 minute',
