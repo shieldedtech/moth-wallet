@@ -3,18 +3,14 @@
 # pre-seed snapshots the extension bundles. Run after `yarn install && yarn build` at the
 # repo root, and again whenever moth's packages change.
 #
-# The ledger WASM is built from source with the DUST-restore fix (scripts/build-ledger-wasm.sh,
-# see mobile/ios/README.md); LEDGER=npm uses the published package instead.
+# The ledger WASM is the published @midnightntwrk/ledger-v8 and ledger-v9 packages, as in the
+# extension (see "DUST restore time" in mobile/ios/README.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$(cd ../.. && pwd)
 PRESEED=${PRESEED_DIR:-$REPO/packages/extension/public/preseed}
 
 [ -f "$REPO/packages/browser/dist/index.js" ] || { echo "run 'yarn build' at the repo root first" >&2; exit 1; }
-export LEDGER=${LEDGER:-src}
-if [ "$LEDGER" = src ] && [ ! -f vendor/ledger-v8/midnight_ledger_wasm.js ]; then
-  scripts/build-ledger-wasm.sh
-fi
 
 (cd engine && node "$REPO/node_modules/typescript/bin/tsc" -p tsconfig.json)
 # The bundle peaks above 2 GB of heap, Node's default on smaller machines such as the 7 GB

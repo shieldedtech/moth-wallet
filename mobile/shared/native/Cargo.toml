@@ -13,3 +13,13 @@ tokio = { version = "1.46.1", features = ["sync"] }
 
 [profile.release]
 lto = "thin"
+
+# The vendored proof server uses midnight-zkir 3.2.1 from crates.io. Its
+# midnight-transient-crypto, midnight-base-crypto and midnight-serialize must be the ledger
+# tag's copies, or its key types do not satisfy the ledger's traits and the build fails.
+# Patches only apply at the root crate, so ../../android/native/Cargo.toml and
+# ../proof-server/Cargo.toml repeat this. Keep them on the same tag as ../proof-server's deps.
+[patch.crates-io]
+midnight-base-crypto = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }
+midnight-serialize = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }
+midnight-transient-crypto = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }

@@ -2,9 +2,10 @@
 # Copies the engine page and proving material into the app bundle, keeping their directory
 # layout. Run by the "Bundle engine" phase of Moth.xcodeproj.
 #
-# Proving material is the built-in wallet circuits (zswap + dust; version dir 9 is ledger
-# 8.1.x) and SRS up to 2^17, from MIDNIGHT_PP. Anything missing is downloaded by the in-app
-# prover on first use, so a build without a local cache still works, just slower at first.
+# Proving material is the built-in wallet circuits (zswap + dust; version dir 10 is ledger 9,
+# which the vendored prover is built from) and SRS up to 2^17, from MIDNIGHT_PP. Anything
+# missing is downloaded by the in-app prover on first use, so a build without a local cache
+# still works, just slower at first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
@@ -14,9 +15,9 @@ PP=${MIDNIGHT_PP:-$HOME/.cache/midnight/zk-params}
 rsync -a --delete ../shared/engine/dist/ "$DEST/engine/"
 
 mkdir -p "$DEST/params"
-if [ -d "$PP/zswap/9" ] && [ -d "$PP/dust/9" ]; then
+if [ -d "$PP/zswap/10" ] && [ -d "$PP/dust/10" ]; then
   mkdir -p "$DEST/params/zswap" "$DEST/params/dust"
-  rsync -a "$PP/zswap/9" "$DEST/params/zswap/" && rsync -a "$PP/dust/9" "$DEST/params/dust/"
+  rsync -a "$PP/zswap/10" "$DEST/params/zswap/" && rsync -a "$PP/dust/10" "$DEST/params/dust/"
   # `if`, not `[ … ] && cp`: a missing last file would leave the loop with a non-zero status
   # and fail the build under `set -e`, though a partial cache is fine (see above).
   for k in 10 11 12 13 14 15 16 17; do
