@@ -273,7 +273,12 @@ struct EndpointsView: View {
             } header: {
                 Text("Node auth header")
             } footer: {
-                Text("Optional. Some node endpoints rate-limit and refuse connections without an operator-issued header. Sent only to the node, never to the indexer. Moth keeps it in this phone’s Keychain, for \(model.network) only; treat it as a shared secret. \(current?.relayed == true ? "In use: Moth connects to the node through a relay on this phone that adds the header." : "")")
+                VStack(alignment: .leading, spacing: 6) {
+                    if let problem = model.nodeAuthProblem[model.network] {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    Text("Optional. Some node endpoints rate-limit and refuse connections without an operator-issued header. Sent only to the node, never to the indexer. Moth keeps it in this phone’s Keychain, for \(model.network) only; treat it as a shared secret. \(current?.relayed == true ? "In use: Moth connects to the node through a relay on this phone that adds the header." : "")")
+                }
             }
         }
         .navigationTitle("Endpoint URLs")

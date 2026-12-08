@@ -127,12 +127,9 @@ final class WalletModel: ObservableObject {
     func start() async {
         do {
             try NativeProver.start()
-            do {
-                try NodeAuthRelay.shared.start()
-            } catch {
-                // Only networks with a node auth header need it; the rest dial the node directly.
-                DebugLog.write("node relay did not start: \(error.localizedDescription)")
-            }
+            NodeAuthRelay.shared.onStopped = { [weak self] in Task { await self?.nodeRelayStopped() } }
+            // Only networks with a node auth header need it; the rest dial the node directly.
+            await startNodeRelay()
             let engine = Engine(endpoints: Self.savedEndpoints())
             engine.onEvent = { [weak self] in self?.handle($0) }
             self.engine = engine
@@ -337,7 +334,7 @@ final class WalletModel: ObservableObject {
             let indexer = indexerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             for url in [node, indexer] where !url.isEmpty {
                 guard let parsed = URL(string: url), ["http", "https", "ws", "wss"].contains(parsed.scheme?.lowercased() ?? ""),
-                      parsed.host != nil else {
+                      parsed.host != nil, NodeAuthRelay.validPort(parsed) else {
                     throw EndpointError.invalid(url)
                 }
             }
@@ -403,10 +400,43 @@ final class WalletModel: ObservableObject {
         if restart { startSync() }
     }
 
+    /// Why a network's node auth header isn't being sent, when it isn't; nil otherwise.
+    @Published private(set) var nodeAuthProblem: [String: String] = [:]
+
+    /// Starts the relay off the main actor (binding waits up to 3 s); a failure is logged and
+    /// shown on the networks that have a header, which then dial their node without it.
+    private func startNodeRelay() async {
+        do {
+            try await Task.detached(priority: .userInitiated) { try NodeAuthRelay.shared.start() }.value
+        } catch {
+            DebugLog.write("node relay did not start: \(error.localizedDescription)")
+        }
+    }
+
+    /// The relay's listener stopped (iOS can reclaim it while the app is suspended). Start it
+    /// again, point the engine at its new port and, if syncing, restart sync on it.
+    private func nodeRelayStopped() async {
+        DebugLog.write("node relay stopped; restarting")
+        guard engine != nil else { return }
+        await startNodeRelay()
+        do {
+            try await applyNodeAuth()
+            guard phase == .unlocked, nodeAuthHeader() != nil else { return }
+            try await engine!.run("stopSync")
+            startSync()
+        } catch {
+            DebugLog.write("node relay restart failed: \(error.localizedDescription)")
+        }
+    }
+
     /// Routes every network that has a node auth header through the loopback relay, and the
     /// rest straight to their node, then gives the engine the result.
     private func applyNodeAuth() async throws {
         guard let engine else { return }
+        if mothNetworks.contains(where: { nodeAuthHeader(for: $0) != nil }), !NodeAuthRelay.shared.isRunning {
+            await startNodeRelay()
+        }
+        var problems: [String: String] = [:]
         var all = Self.savedEndpoints()
         for network in mothNetworks {
             var entry = all[network] ?? [:]
@@ -417,12 +447,18 @@ final class WalletModel: ObservableObject {
                 let node = try await engine.call("endpoints", [network], as: Endpoints.self).nodeUrl
                 if let relay = NodeAuthRelay.shared.register(network: network, upstream: node, header: header) {
                     entry["nodeRelayUrl"] = relay
+                } else {
+                    problems[network] = NodeAuthRelay.shared.isRunning
+                        ? "Moth can't send the header to \(node). Check the node URL."
+                        : "Moth couldn't start the relay that adds the header, so it connects to the node without it. Restart Moth to try again."
+                    DebugLog.write("node auth header on \(network) not applied: relay \(NodeAuthRelay.shared.isRunning ? "running" : "not running")")
                 }
             } else {
                 NodeAuthRelay.shared.unregister(network: network)
             }
             all[network] = entry.isEmpty ? nil : entry
         }
+        nodeAuthProblem = problems
         for network in mothNetworks { try await engine.setEndpoints(all, network: network) }
     }
 
@@ -608,6 +644,8 @@ final class WalletModel: ObservableObject {
     func unlock() async {
         await perform {
             let passphrase = try await Vault.passphrase(for: activeName, reason: "Unlock your Moth wallet")
+            // The relay may have been stopped while the app was in the background.
+            if nodeAuthHeader() != nil, !NodeAuthRelay.shared.isRunning { try await applyNodeAuth() }
             addresses = try await engine!.call("unlock", [activeName, passphrase, network], as: Addresses.self)
             try await activateConnector()
             phase = .unlocked
@@ -1036,9 +1074,9 @@ enum EndpointError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalid(let url): return "\(url) isn't a valid http(s) or ws(s) URL."
+        case .invalid(let url): return "\(url) isn't a valid http(s) or ws(s) URL with a port from 1 to 65535."
         case .feeUnavailable(let message): return message
-        case .invalidHeader: return "A header needs a name of letters, digits and -_.!#$%&'*+^`|~, and a value on one line."
+        case .invalidHeader: return "A header needs a name of letters, digits and -_.!#$%&'*+^`|~ (not Host, Content-Length, Transfer-Encoding, Connection, Upgrade or a Sec-WebSocket header), and a value on one line."
         }
     }
 }
