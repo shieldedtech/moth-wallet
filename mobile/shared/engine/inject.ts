@@ -4,6 +4,8 @@
 import type { ConnectedAPI, InitialAPI, KeyMaterialProvider, ProvingProvider } from '@midnightntwrk/dapp-connector-api';
 import { decodeBigintJson, encodeBigintJson } from 'moth-ext/messaging/bigint-json';
 import { connectorError } from 'moth-ext/connector/errors';
+import { createProvingProxy } from 'moth-ext/connector/proving-proxy';
+import type { PageClient } from 'moth-ext/messaging/page-transport';
 import {
   API_VERSION,
   EXTENSION_METHODS,
@@ -12,10 +14,10 @@ import {
   WALLET_ID,
   WALLET_NAME,
   WALLET_RDNS,
-  isProtocolKeyLocation,
 } from 'moth-ext/connector/constants';
 
-type Reply = { ok: true; resultJson: string } | { ok: false; error: { code: never; reason: string } };
+type WireError = { code: never; reason: string };
+type Reply = { ok: true; resultJson: string } | { ok: false; error: WireError };
 
 // Captured now, so a page cannot swap the channel out after load.
 const handler = (window as unknown as {
@@ -23,11 +25,22 @@ const handler = (window as unknown as {
 }).webkit?.messageHandlers?.mothConnector;
 const post = handler?.postMessage.bind(handler);
 
+/** A page client over the Swift channel; `toError` shapes failures for the API that asked. */
+function pageClient(toError: (error: WireError) => Error): PageClient {
+  return {
+    async request(method: string, paramsJson: string): Promise<string> {
+      if (!post) throw connectorError('Disconnected', 'Moth is not available in this page');
+      const reply = JSON.parse(await post({ method, paramsJson })) as Reply;
+      if (!reply.ok) throw toError(reply.error);
+      return reply.resultJson;
+    },
+  };
+}
+
+const client = pageClient(({ code, reason }) => connectorError(code, reason));
+
 async function request(method: string, args: unknown[]): Promise<unknown> {
-  if (!post) throw connectorError('Disconnected', 'Moth is not available in this page');
-  const reply = JSON.parse(await post({ method, paramsJson: encodeBigintJson(args) })) as Reply;
-  if (!reply.ok) throw connectorError(reply.error.code, reply.error.reason);
-  return decodeBigintJson(reply.resultJson);
+  return decodeBigintJson(await client.request(method, encodeBigintJson(args)));
 }
 
 function buildConnectedApi(): ConnectedAPI {
@@ -36,33 +49,15 @@ function buildConnectedApi(): ConnectedAPI {
     if (method !== 'getProvingProvider') api[method] = (...args: unknown[]) => request(method, args);
   }
 
-  // Functions cannot cross to Swift, so key material is fetched here for each proof.
+  // Functions cannot cross to Swift, so key material is resolved here for each proof; a
+  // contract's prover key crosses once, in chunks, and is named by hash after that.
   api.getProvingProvider = async (candidate: unknown): Promise<ProvingProvider> => {
     const keys = candidate as Partial<KeyMaterialProvider> | null;
     if (!keys || typeof keys.getZKIR !== 'function' || typeof keys.getProverKey !== 'function' || typeof keys.getVerifierKey !== 'function') {
       throw connectorError('InvalidRequest', 'getProvingProvider requires a KeyMaterialProvider');
     }
     await request('getProvingProvider', []);
-    // A dApp serves its own contracts' keys only (midnight-js 5's registry refuses any other
-    // location), and the wallet holds the ledger's own circuits, so those are never asked for.
-    const materialFor = async (keyLocation: string) => {
-      if (isProtocolKeyLocation(keyLocation)) return null;
-      const [zkir, proverKey, verifierKey] = await Promise.all([
-        keys.getZKIR!(keyLocation),
-        keys.getProverKey!(keyLocation),
-        keys.getVerifierKey!(keyLocation),
-      ]);
-      return { zkir, proverKey, verifierKey };
-    };
-    return Object.freeze({
-      async check(serializedPreimage: Uint8Array, keyLocation: string) {
-        return (await request('provingProviderCheck', [serializedPreimage, keyLocation, await materialFor(keyLocation)])) as (bigint | undefined)[];
-      },
-      async prove(serializedPreimage: Uint8Array, keyLocation: string, overwriteBindingInput?: bigint) {
-        const params = [serializedPreimage, keyLocation, await materialFor(keyLocation), overwriteBindingInput];
-        return (await request('provingProviderProve', params)) as Uint8Array;
-      },
-    });
+    return createProvingProxy(client, keys as KeyMaterialProvider, { subtle: globalThis.crypto?.subtle });
   };
   return Object.freeze(api) as unknown as ConnectedAPI;
 }

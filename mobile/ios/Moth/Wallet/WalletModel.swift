@@ -776,7 +776,7 @@ final class WalletModel: ObservableObject {
     /// Answers a DApp request. Approving one that spends or signs needs Face ID when option 1 is
     /// on; if the user cancels Face ID, the request stays open.
     func respond(to approval: ApprovalRequest, approved: Bool) async {
-        if approved, ["balance", "transfer", "submit", "signData", "deriveAppSecret"].contains(approval.kind) {
+        if approved, ["balance", "transfer", "submit", "signData", "deriveAppSecret", "shieldedCoins"].contains(approval.kind) {
             do {
                 try await authorize("Approve \(approval.origin)'s request")
             } catch VaultError.canceled {

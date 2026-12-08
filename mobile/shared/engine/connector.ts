@@ -7,7 +7,13 @@ import type { APIError } from '@midnightntwrk/dapp-connector-api';
 import { connectorError, describeErrorFields } from 'moth-ext/connector/errors';
 import { encodeBigintJson, decodeBigintJson } from 'moth-ext/messaging/bigint-json';
 import { isProtocolKeyLocation } from 'moth-ext/connector/constants';
-import type { ProvingKeyMaterialDTO, SwapInputDTO, TransferRequestDTO, TxSummaryDTO } from 'moth-ext/offscreen/messaging';
+import type {
+  ProvingKeyMaterialDTO,
+  ProvingKeyMaterialRefDTO,
+  SwapInputDTO,
+  TransferRequestDTO,
+  TxSummaryDTO,
+} from 'moth-ext/offscreen/messaging';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
 import { addressOn, call, emit, networkConfig, sessions, type Session } from './host';
 
@@ -84,16 +90,25 @@ function assertBytes(value: unknown, label: string): Uint8Array {
   return value;
 }
 
-function assertKeyMaterial(value: unknown, keyLocation: string): ProvingKeyMaterialDTO | null {
+function assertSha256(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw connectorError('InvalidRequest', `${label} must be a lowercase hex SHA-256`);
+  }
+  return value;
+}
+
+function assertKeyMaterial(value: unknown, keyLocation: string): ProvingKeyMaterialDTO | ProvingKeyMaterialRefDTO | null {
   // The wallet supplies the ledger's own circuits; a dApp sends the keys of its contract's.
   if (value === null && isProtocolKeyLocation(keyLocation)) return null;
   if (!value || typeof value !== 'object') throw connectorError('InvalidRequest', 'Proving key material is required');
-  const material = value as Partial<ProvingKeyMaterialDTO>;
-  return {
-    zkir: assertBytes(material.zkir, 'ZKIR'),
-    proverKey: assertBytes(material.proverKey, 'Prover key'),
-    verifierKey: assertBytes(material.verifierKey, 'Verifier key'),
-  };
+  const material = value as Partial<ProvingKeyMaterialDTO & ProvingKeyMaterialRefDTO>;
+  const zkir = assertBytes(material.zkir, 'ZKIR');
+  const verifierKey = assertBytes(material.verifierKey, 'Verifier key');
+  // A prover key the page has sent before travels as its hash only.
+  if (material.proverKey === undefined && material.proverKeySha256 !== undefined) {
+    return { zkir, verifierKey, proverKeySha256: assertSha256(material.proverKeySha256, 'Prover key hash') };
+  }
+  return { zkir, verifierKey, proverKey: assertBytes(material.proverKey, 'Prover key') };
 }
 
 function payFeesOption(options: unknown): boolean {
@@ -205,7 +220,7 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       if (method === 'provingProviderCheck') {
         const json = await call('os/provingProviderCheck', {
           network: config,
-          payloadJson: encodeBigintJson({ serializedPreimage, keyLocation, keyMaterial }),
+          payloadJson: encodeBigintJson({ origin, serializedPreimage, keyLocation, keyMaterial }),
         });
         return decodeBigintJson<(bigint | undefined)[]>(json);
       }
@@ -215,9 +230,41 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       }
       const json = await call('os/provingProviderProve', {
         network: config,
-        payloadJson: encodeBigintJson({ serializedPreimage, keyLocation, keyMaterial, overwriteBindingInput }),
+        payloadJson: encodeBigintJson({ origin, serializedPreimage, keyLocation, keyMaterial, overwriteBindingInput }),
       });
       return decodeBigintJson<Uint8Array>(json);
+    }
+
+    // A contract's prover key crosses once, in chunks; later proofs name it by SHA-256.
+    case 'proverKeyPut': {
+      requireConnected(origin);
+      const [sha256, uploadId, index, count, chunk] = params;
+      if (typeof uploadId !== 'string' || uploadId === '' || uploadId.length > 64) {
+        throw connectorError('InvalidRequest', 'Prover key upload needs an upload id');
+      }
+      if (!Number.isInteger(index) || !Number.isInteger(count)) {
+        throw connectorError('InvalidRequest', 'Prover key upload needs an integer chunk index and count');
+      }
+      return call('os/proverKeyPut', {
+        payloadJson: encodeBigintJson({
+          origin,
+          sha256: assertSha256(sha256, 'Prover key hash'),
+          uploadId,
+          index: index as number,
+          count: count as number,
+          chunk: assertBytes(chunk, 'Prover key chunk'),
+        }),
+      });
+    }
+
+    // Asks every time, as deriveAppSecret does: the list shows the site every shielded coin,
+    // nonces included, which totals alone never did.
+    case 'getShieldedCoins': {
+      const { session, name, network } = requireConnected(origin);
+      await approve('shieldedCoins', origin, {}, 'User rejected sharing shielded coins');
+      return decodeBigintJson(
+        await call('os/shieldedCoinsGet', { seedHex: session.unlocked.seedHex, walletName: name, network: networkConfig(network) }),
+      );
     }
 
     case 'getShieldedBalances': {

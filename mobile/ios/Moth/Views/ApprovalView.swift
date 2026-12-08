@@ -36,6 +36,7 @@ struct ApprovalView: View {
         case "balance": "Approve transaction"
         case "transfer": "Approve transfer"
         case "submit": "Submit transaction"
+        case "shieldedCoins": "Share shielded coins"
         default: "Request"
         }
     }
@@ -45,6 +46,7 @@ struct ApprovalView: View {
         case "connect": "Connect"
         case "signData": "Sign"
         case "submit": "Submit"
+        case "shieldedCoins": "Share"
         default: "Approve"
         }
     }
@@ -92,6 +94,14 @@ struct ApprovalView: View {
                 }
             }
             fees(p)
+        case "shieldedCoins":
+            Section {
+                Text("\(request.origin) wants to see each shielded coin in this account, with the details needed to spend it.")
+            }
+            Section {
+                Text("The site sees every shielded coin’s value and token, and can recognise coins it sent you. It can’t spend them: any transaction still needs your approval. Only allow it for sites you trust.")
+                    .font(.footnote)
+            }
         case "submit":
             Section { Text("Sends a \(p["bytes"] as? Int ?? 0)-byte transaction this site prepared to the network. This cannot be undone.") }
         default:
