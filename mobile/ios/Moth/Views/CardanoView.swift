@@ -96,7 +96,8 @@ struct CardanoView: View {
     /// What the transaction does with the user's ADA and cNIGHT, stated before they sign it.
     private var confirmationText: String {
         let locked = Amount.format(lockedLovelace, decimals: Amount.adaDecimals, places: 6)
-        let cardano = "Cardano \(model.cardanoNetwork) · \(model.active?.title ?? "") · \(model.cardanoAccounts?.active?.label ?? "Account 1")"
+        var cardano = "Cardano \(model.cardanoNetwork) · \(model.active?.title ?? "") · \(model.cardanoAccounts?.active?.label ?? "Account 1")"
+        if model.cardanoNetwork == "mainnet" { cardano += "\n\n" + MainnetCaveat.short("Cardano mainnet") }
         if confirming == false {
             return "Stops this cNIGHT generating DUST.\n\n"
                 + "• Returns the \(locked) ADA the registration locked, less the network fee\n"
@@ -158,9 +159,12 @@ struct CardanoSendForm: View {
 
     var body: some View {
             Form {
+                if model.cardanoNetwork == "mainnet" {
+                    Section { Text(MainnetCaveat.short("Cardano mainnet")).font(.footnote).foregroundStyle(.orange) }
+                }
                 Section("To") {
                     HStack {
-                        TextField("addr_test1…", text: $to, axis: .vertical)
+                        TextField(model.cardanoNetwork == "mainnet" ? "addr1…" : "addr_test1…", text: $to, axis: .vertical)
                             .font(.body.monospaced())
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

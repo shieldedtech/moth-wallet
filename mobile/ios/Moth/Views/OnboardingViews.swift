@@ -4,17 +4,22 @@ struct WelcomeView: View {
     @EnvironmentObject private var model: WalletModel
     @State private var restoring = false
     @State private var network = mothNetworks[0]
+    @State private var confirmingValue = false
 
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
             MothLogo(size: 112)
             Text("Moth").font(.system(size: 48, weight: .bold))
-            Text("A Midnight wallet for test networks.")
+            Text("A Midnight wallet for development and testing.")
                 .foregroundStyle(.secondary)
+            Text("Unaudited and built for development. New wallets start on a test network.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Spacer()
             NetworkMenu(network: $network)
-            Button(model.busy ? "Creating…" : "Create a new wallet") { Task { await model.create(network: network) } }
+            Button(model.busy ? "Creating…" : "Create a new wallet") {
+                if valueBearingNetworks.contains(network) { confirmingValue = true } else { Task { await model.create(network: network) } }
+            }
                 .buttonStyle(PrimaryButton())
                 .disabled(model.busy)
             Button("I have a recovery phrase or seed") { restoring = true }
@@ -24,6 +29,12 @@ struct WelcomeView: View {
         }
         .padding(24)
         .sheet(isPresented: $restoring) { RestoreView(network: network) }
+        .confirmationDialog("Create a wallet on \(network) — real funds?", isPresented: $confirmingValue, titleVisibility: .visible) {
+            Button("Create on \(network)", role: .destructive) { Task { await model.create(network: network) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(MainnetCaveat.body(network))
+        }
     }
 }
 
@@ -38,6 +49,16 @@ struct NetworkMenu: View {
         }
         .pickerStyle(.menu)
         .accessibilityLabel("Network")
+        // A first run has no Settings to reach, so developer mode can be turned on here, as in the
+        // extension's setup. Turning it off moves a value-bearing choice back to a test network.
+        Toggle("Show networks with real value", isOn: $model.developerMode)
+            .font(.footnote)
+            .onChange(of: model.developerMode) {
+                if !model.developerMode && valueBearingNetworks.contains(network) { network = mothNetworks[0] }
+            }
+        if valueBearingNetworks.contains(network) {
+            MainnetBanner(network: network)
+        }
     }
 }
 
@@ -84,6 +105,7 @@ struct RestoreView: View {
     @State private var phrase = ""
     @State private var network: String
     @State private var fromSeed = false
+    @State private var confirmingValue = false
 
     init(network: String? = nil) {
         _network = State(initialValue: network ?? mothNetworks[0])
@@ -118,14 +140,24 @@ struct RestoreView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Restore") {
-                        Task {
-                            if fromSeed { await model.restore(seed: phrase, network: network) } else { await model.restore(phrase: phrase, network: network) }
-                            if model.error == nil { dismiss() }
-                        }
+                        if valueBearingNetworks.contains(network) { confirmingValue = true } else { restore() }
                     }
                     .disabled(!looksValid || model.busy)
                 }
             }
+            .confirmationDialog("Restore on \(network) — real funds?", isPresented: $confirmingValue, titleVisibility: .visible) {
+                Button("Restore on \(network)", role: .destructive) { restore() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(MainnetCaveat.body(network))
+            }
+        }
+    }
+
+    private func restore() {
+        Task {
+            if fromSeed { await model.restore(seed: phrase, network: network) } else { await model.restore(phrase: phrase, network: network) }
+            if model.error == nil { dismiss() }
         }
     }
 }

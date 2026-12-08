@@ -43,6 +43,9 @@ private struct WalletTab: View {
     var body: some View {
         NavigationStack {
             List {
+                if valueBearingNetworks.contains(model.network) {
+                    Section { MainnetBanner(network: model.network) }
+                }
                 Section {
                     SyncStatus()
                 } header: {
@@ -461,6 +464,9 @@ struct SendView: View {
 
     private var midnightForm: some View {
             Form {
+                if valueBearingNetworks.contains(model.network) {
+                    Section { Text(MainnetCaveat.short(model.network)).font(.footnote).foregroundStyle(.orange) }
+                }
                 if model.balances?.synced != true {
                     Section { Text("Waiting for Midnight to finish syncing.").foregroundStyle(.secondary) }
                 }

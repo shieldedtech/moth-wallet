@@ -13,6 +13,9 @@ struct ApprovalView: View {
                     LabeledContent("Account", value: model.active?.title ?? "")
                     LabeledContent("Network", value: model.network)
                 }
+                if valueBearingNetworks.contains(model.network) {
+                    Section { Text(MainnetCaveat.short(model.network)).font(.footnote).foregroundStyle(.orange) }
+                }
                 details
             }
             .navigationTitle(title)

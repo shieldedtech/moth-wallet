@@ -1,6 +1,6 @@
 # Moth for iOS
 
-Moth's iPhone app. A SwiftUI app runs moth's wallet engine, unchanged, in a hidden WKWebView. Zero-knowledge proofs are made on the phone by the native Rust prover. It runs on Midnight's testnets only (preview by default, preprod selectable): use testnet funds only.
+Moth's iPhone app. A SwiftUI app runs moth's wallet engine, unchanged, in a hidden WKWebView. Zero-knowledge proofs are made on the phone by the native Rust prover. New wallets start on Midnight's preview testnet. Mainnet is available but hidden until Developer mode is on, and it asks for a real-funds acknowledgement first. Moth is experimental and unaudited, comes with no support or warranty, and is not for production use: don't keep funds you care about in it.
 
 The engine page, the native prover and the ledger WASM build live in [`mobile/shared`](../shared), which the [Android app](../android/README.md) uses too. Paths below are relative to `mobile/ios`.
 
@@ -55,7 +55,7 @@ native prover (../shared)         midnight-ledger 9.1.0.2 (proof-server/), in-pr
   - It installs no tracing subscriber, because the proof server logs spend keys at debug level.
   - It answers only the `moth://engine` origin. A request from any other page (for example an http page on localhost open in the DApp browser) is refused with 400 before it reaches a handler.
 - **Locking.** The wallet locks when the app goes to the background and when the user taps the lock. Locking stops sync and drops the seed.
-- **Network:** preview (the default for new wallets) or preprod, on moth's default endpoints for each (`mothNetworks` in `Moth/Wallet/WalletModel.swift`).
+- **Network:** preview (the default for new wallets), preprod, devnet, qanet, local and undeployed, on moth's default endpoints for each, which Endpoint URLs can override (`mothNetworks` in `Moth/Wallet/WalletModel.swift`). Mainnet is offered only with Developer mode on, after a real-funds confirmation; while an account is on it, the wallet, send, Cardano and DApp approval screens all repeat that warning (`Moth/Views/MainnetCaveat.swift`).
 
 ## Build and run
 
