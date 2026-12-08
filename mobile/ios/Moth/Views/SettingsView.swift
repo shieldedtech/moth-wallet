@@ -227,6 +227,8 @@ struct EndpointsView: View {
     @State private var nodeUrl = ""
     @State private var indexerUrl = ""
     @State private var confirmingIndexer = false
+    @State private var headerName = ""
+    @State private var headerValue = ""
 
     var body: some View {
         Form {
@@ -254,6 +256,25 @@ struct EndpointsView: View {
             } footer: {
                 Text("Proving always uses the prover built into Moth.")
             }
+            Section {
+                TextField("Header name", text: $headerName)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Header value", text: $headerValue)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Save header") { Task { await model.saveNodeAuthHeader(name: headerName, value: headerValue); await load() } }
+                    .disabled(model.busy || !headerChanged)
+                if model.nodeAuthHeader() != nil {
+                    Button("Remove header", role: .destructive) {
+                        headerName = ""; headerValue = ""
+                        Task { await model.saveNodeAuthHeader(name: "", value: ""); await load() }
+                    }
+                    .disabled(model.busy)
+                }
+            } header: {
+                Text("Node auth header")
+            } footer: {
+                Text("Optional. Some node endpoints rate-limit and refuse connections without an operator-issued header. Sent only to the node, never to the indexer. Moth keeps it in this phone’s Keychain, for \(model.network) only; treat it as a shared secret. \(current?.relayed == true ? "In use: Moth connects to the node through a relay on this phone that adds the header." : "")")
+            }
         }
         .navigationTitle("Endpoint URLs")
         .task { await load() }
@@ -275,12 +296,20 @@ struct EndpointsView: View {
         return resolved(indexerUrl, current.defaults.indexerUrl) != current.indexerUrl
     }
 
+    private var headerChanged: Bool {
+        let saved = model.nodeAuthHeader()
+        return headerName != (saved?.name ?? "") || headerValue != (saved?.value ?? "")
+    }
+
     private var changed: Bool {
         guard let current else { return false }
         return indexerChanged || resolved(nodeUrl, current.defaults.nodeUrl) != current.nodeUrl
     }
 
     private func load() async {
+        let header = model.nodeAuthHeader()
+        headerName = header?.name ?? ""
+        headerValue = header?.value ?? ""
         guard let endpoints = try? await model.endpoints() else { return }
         current = endpoints
         nodeUrl = endpoints.nodeUrl == endpoints.defaults.nodeUrl ? "" : endpoints.nodeUrl

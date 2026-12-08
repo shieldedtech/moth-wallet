@@ -21,7 +21,7 @@ declare global {
   interface Window {
     MOTH_PROVER_URL?: string;
     /** Node and indexer URL overrides by network, injected by Swift (Engine.startScript). */
-    MOTH_ENDPOINTS?: Record<string, { nodeUrl?: string; indexerUrl?: string }>;
+    MOTH_ENDPOINTS?: Record<string, { nodeUrl?: string; indexerUrl?: string; nodeRelayUrl?: string }>;
     webkit?: { messageHandlers?: Record<string, { postMessage(v: unknown): void }> };
   }
 }
@@ -132,6 +132,9 @@ const prover = { type: 'server', url: window.MOTH_PROVER_URL ?? 'http://127.0.0.
 export interface EndpointOverride {
   nodeUrl?: string;
   indexerUrl?: string;
+  /** Set when the network has a node auth header: the loopback relay (NodeAuthRelay.swift)
+   *  the engine dials instead of the node, which adds the header. Never shown to DApps. */
+  nodeRelayUrl?: string;
 }
 const endpointOverrides = new Map<string, EndpointOverride>();
 // Swift injects the saved overrides before this module runs (Engine.startScript).
@@ -148,6 +151,7 @@ export function setEndpointOverride(network: string, override: EndpointOverride)
   const clean: EndpointOverride = {
     ...(override.nodeUrl ? { nodeUrl: override.nodeUrl } : {}),
     ...(override.indexerUrl ? { indexerUrl: override.indexerUrl } : {}),
+    ...(override.nodeRelayUrl ? { nodeRelayUrl: override.nodeRelayUrl } : {}),
   };
   if (Object.keys(clean).length === 0) endpointOverrides.delete(id);
   else endpointOverrides.set(id, clean);
@@ -167,10 +171,17 @@ export function networkConfig(network: string): NetworkConfig {
   const override = endpointOverrides.get(id) ?? {};
   return {
     id,
-    nodeUrl: override.nodeUrl ?? base.nodeUrl,
+    nodeUrl: override.nodeRelayUrl ?? override.nodeUrl ?? base.nodeUrl,
     indexerUrl: override.indexerUrl ?? base.indexerUrl,
     prover,
   } as NetworkConfig;
+}
+
+/** The node URL the user chose (or the preset): what DApps and the settings screen see, even
+ *  while the engine dials it through the auth relay. */
+export function publicNodeUrl(network: string): string {
+  const id = canonicalNetworkId(network);
+  return endpointOverrides.get(id)?.nodeUrl ?? defaultEndpoints(network).nodeUrl;
 }
 
 export async function tipHeight(network: string): Promise<number | undefined> {

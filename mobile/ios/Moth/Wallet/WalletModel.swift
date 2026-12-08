@@ -127,10 +127,18 @@ final class WalletModel: ObservableObject {
     func start() async {
         do {
             try NativeProver.start()
+            do {
+                try NodeAuthRelay.shared.start()
+            } catch {
+                // Only networks with a node auth header need it; the rest dial the node directly.
+                DebugLog.write("node relay did not start: \(error.localizedDescription)")
+            }
             let engine = Engine(endpoints: Self.savedEndpoints())
             engine.onEvent = { [weak self] in self?.handle($0) }
             self.engine = engine
             try await refreshAccounts()
+            // Needs the loaded engine for each network's node URL; nothing syncs before unlock.
+            try await applyNodeAuth()
             if active == nil, let first = accounts.first { setActive(first.name) }
             phase = active == nil ? .welcome : .locked
         } catch {
@@ -341,6 +349,8 @@ final class WalletModel: ObservableObject {
             all[network] = entry.isEmpty ? nil : entry
             UserDefaults.standard.set(all, forKey: Self.endpointsKey)
             try await engine!.setEndpoints(all, network: network)
+            // A new node URL moves the auth relay's upstream with it.
+            try await applyNodeAuth()
             let after = try await endpoints()
             DebugLog.write("endpoints on \(network): node \(after.nodeUrl), indexer \(after.indexerUrl)")
             guard phase == .unlocked else { return }
@@ -356,6 +366,64 @@ final class WalletModel: ObservableObject {
             }
         }
         if restart { startSync() }
+    }
+
+    // MARK: Node auth header
+
+    private static func nodeAuthKey(_ network: String) -> String { "node-auth-header.\(network)" }
+
+    /// The node auth header for `network`, kept in the Keychain (the extension stores it
+    /// unencrypted; here it is at least not in a plain preferences file).
+    func nodeAuthHeader(for network: String? = nil) -> NodeAuthRelay.Header? {
+        guard let json = Vault.secret(Self.nodeAuthKey(network ?? self.network)) else { return nil }
+        return try? JSONDecoder().decode(NodeAuthRelay.Header.self, from: Data(json.utf8))
+    }
+
+    /// Saves (or, with an empty name and value, clears) this network's node auth header, and
+    /// restarts sync so the node is dialled with it.
+    func saveNodeAuthHeader(name: String, value: String) async {
+        var restart = false
+        await perform {
+            let key = Self.nodeAuthKey(network)
+            if name.trimmingCharacters(in: .whitespaces).isEmpty && value.trimmingCharacters(in: .whitespaces).isEmpty {
+                Vault.removeSecret(key)
+            } else {
+                guard let header = NodeAuthRelay.validated(name: name, value: value) else { throw EndpointError.invalidHeader }
+                let json = try JSONEncoder().encode(header)
+                Vault.setSecret(String(decoding: json, as: UTF8.self), for: key)
+            }
+            objectWillChange.send()
+            try await applyNodeAuth()
+            DebugLog.write("node auth header on \(network): \(nodeAuthHeader() == nil ? "none" : "set")")
+            if phase == .unlocked {
+                try await engine!.run("stopSync")
+                restart = true
+            }
+        }
+        if restart { startSync() }
+    }
+
+    /// Routes every network that has a node auth header through the loopback relay, and the
+    /// rest straight to their node, then gives the engine the result.
+    private func applyNodeAuth() async throws {
+        guard let engine else { return }
+        var all = Self.savedEndpoints()
+        for network in mothNetworks {
+            var entry = all[network] ?? [:]
+            entry["nodeRelayUrl"] = nil
+            if let header = nodeAuthHeader(for: network) {
+                // The engine's own answer, so presets live in one place (core's network table).
+                try await engine.setEndpoints(all.merging([network: entry]) { $1 }, network: network)
+                let node = try await engine.call("endpoints", [network], as: Endpoints.self).nodeUrl
+                if let relay = NodeAuthRelay.shared.register(network: network, upstream: node, header: header) {
+                    entry["nodeRelayUrl"] = relay
+                }
+            } else {
+                NodeAuthRelay.shared.unregister(network: network)
+            }
+            all[network] = entry.isEmpty ? nil : entry
+        }
+        for network in mothNetworks { try await engine.setEndpoints(all, network: network) }
     }
 
     // MARK: Repair
@@ -957,16 +1025,20 @@ struct Endpoints: Decodable {
     let defaults: Defaults
     let nodeUrl: String
     let indexerUrl: String
+    /// The engine dials the node through the auth relay.
+    let relayed: Bool?
 }
 
 enum EndpointError: LocalizedError {
     case invalid(String)
     case feeUnavailable(String)
+    case invalidHeader
 
     var errorDescription: String? {
         switch self {
         case .invalid(let url): return "\(url) isn't a valid http(s) or ws(s) URL."
         case .feeUnavailable(let message): return message
+        case .invalidHeader: return "A header needs a name of letters, digits and -_.!#$%&'*+^`|~, and a value on one line."
         }
     }
 }

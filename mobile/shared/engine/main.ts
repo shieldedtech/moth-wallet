@@ -15,6 +15,7 @@ import {
   emit,
   networkConfig,
   plainBalances,
+  publicNodeUrl,
   seedOf,
   sessionOf,
   sessions,
@@ -169,8 +170,8 @@ const api = {
 
   /** The preset node and indexer URLs for `network`, and the ones in use. */
   endpoints: (network: string) => {
-    const { nodeUrl, indexerUrl } = networkConfig(network);
-    return { defaults: defaultEndpoints(network), nodeUrl, indexerUrl };
+    const { nodeUrl: dialled, indexerUrl } = networkConfig(network);
+    return { defaults: defaultEndpoints(network), nodeUrl: publicNodeUrl(network), indexerUrl, relayed: dialled !== publicNodeUrl(network) };
   },
 
   /** Dials the node relay now instead of waiting for the next backoff step. */

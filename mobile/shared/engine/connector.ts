@@ -15,7 +15,7 @@ import type {
   TxSummaryDTO,
 } from 'moth-ext/offscreen/messaging';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
-import { addressOn, call, emit, networkConfig, sessions, type Session } from './host';
+import { addressOn, call, emit, networkConfig, publicNodeUrl, sessions, type Session } from './host';
 import { cardanoContext } from './cardano';
 
 // --- Grants ------------------------------------------------------------------------
@@ -200,7 +200,8 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       const configuration: Configuration = {
         indexerUri: config.indexerUrl,
         indexerWsUri: toWsUrl(config.indexerUrl) + '/ws',
-        substrateNodeUri: config.nodeUrl,
+        // The node the user chose, never the auth relay, which carries their credential.
+        substrateNodeUri: publicNodeUrl(network),
         networkId: config.id,
       };
       return configuration;
