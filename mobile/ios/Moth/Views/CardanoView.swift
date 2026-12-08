@@ -13,6 +13,7 @@ struct CardanoView: View {
 
     var body: some View {
         Form {
+            CardanoAccountSection()
             if model.blockfrostProjectId == nil {
                 Section {
                     Text("Add a Cardano Blockfrost project ID in Settings to read your Cardano balance and register it.")
@@ -88,14 +89,14 @@ struct CardanoView: View {
         .refreshable { await load() }
         // Reloads when the account or network changes: a status read on one network must
         // never stand beside buttons that act on another.
-        .task(id: "\(model.activeName)/\(model.network)") { status = nil; await load() }
+        .task(id: "\(model.activeName)/\(model.network)/\(model.cardanoAccounts?.activeId ?? "")") { status = nil; await load() }
         .disabled(model.busy)
     }
 
     /// What the transaction does with the user's ADA and cNIGHT, stated before they sign it.
     private var confirmationText: String {
         let locked = Amount.format(lockedLovelace, decimals: Amount.adaDecimals, places: 6)
-        let cardano = "Cardano \(model.cardanoNetwork) · \(model.active?.title ?? "")"
+        let cardano = "Cardano \(model.cardanoNetwork) · \(model.active?.title ?? "") · \(model.cardanoAccounts?.active?.label ?? "Account 1")"
         if confirming == false {
             return "Stops this cNIGHT generating DUST.\n\n"
                 + "• Returns the \(locked) ADA the registration locked, less the network fee\n"
@@ -229,6 +230,130 @@ struct CardanoSendForm: View {
             await model.refreshCardano()
         } catch {
             model.error = error.localizedDescription
+        }
+    }
+}
+
+/// Which Cardano account the Cardano screens and DApps use (the extension's account switcher).
+struct CardanoAccountSection: View {
+    @EnvironmentObject private var model: WalletModel
+
+    var body: some View {
+        Section {
+            if let list = model.cardanoAccounts {
+                Picker("Account", selection: Binding(get: { list.activeId }, set: { id in Task { await model.selectCardanoAccount(id) } })) {
+                    ForEach(list.accounts) { a in Text(a.kind == "imported" ? "\(a.label) (imported)" : a.label).tag(a.id) }
+                }
+                NavigationLink { CardanoAccountsView() } label: { Text("Manage Cardano accounts") }
+            } else {
+                ProgressView()
+            }
+        } header: {
+            Text("Cardano account")
+        } footer: {
+            Text("Each Cardano account has its own address and stake key, so its own DUST registration. DApps using Moth's Cardano connector see the account chosen here.")
+        }
+        .task(id: "\(model.activeName)/\(model.network)") { await model.loadCardanoAccounts() }
+    }
+}
+
+struct CardanoAccountsView: View {
+    @EnvironmentObject private var model: WalletModel
+    @State private var adding = false
+    @State private var importing = false
+    @State private var label = ""
+    @State private var renaming: CardanoAccountList.Account?
+    @State private var removing: CardanoAccountList.Account?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(model.cardanoAccounts?.accounts ?? []) { a in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(a.label)
+                            Text(a.kind == "imported" ? "Imported phrase" : "Account index \(a.accountIndex) of this wallet's phrase")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if a.id == model.cardanoAccounts?.activeId { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { Task { await model.selectCardanoAccount(a.id) } }
+                    .swipeActions {
+                        if a.id != "default" { Button("Remove", role: .destructive) { removing = a } }
+                        Button("Rename") { label = a.label; renaming = a }
+                    }
+                }
+            } footer: {
+                Text("Swipe an account to rename or remove it.")
+            }
+            Section {
+                Button { label = ""; adding = true } label: { Label("Add account", systemImage: "plus") }
+                Button { importing = true } label: { Label("Import a Cardano recovery phrase", systemImage: "square.and.arrow.down") }
+            } footer: {
+                Text("Added accounts come from this wallet's recovery phrase, so it backs them up. An imported account has its own phrase: restoring this wallet does not restore it, so keep that phrase too.")
+            }
+        }
+        .navigationTitle("Cardano accounts")
+        .disabled(model.busy)
+        .alert("Add Cardano account", isPresented: $adding) {
+            TextField("Name (optional)", text: $label)
+            Button("Add") { Task { await model.addCardanoAccount(label: label) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename Cardano account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $label)
+            Button("Save") { if let a = renaming { Task { await model.renameCardanoAccount(a.id, to: label) } } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Remove \(removing?.label ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { if let a = removing { Task { await model.removeCardanoAccount(a.id) } } }
+        } message: {
+            Text(removing?.kind == "imported"
+                 ? "Moth deletes its only copy of this account's phrase. Its funds stay on Cardano; you need that phrase to add it back."
+                 : "Its funds stay on Cardano. Adding an account again derives the same keys.")
+        }
+        .sheet(isPresented: $importing) { CardanoImportView() }
+    }
+}
+
+private struct CardanoImportView: View {
+    @EnvironmentObject private var model: WalletModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var phrase = ""
+    @State private var label = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name (optional)", text: $label)
+                }
+                Section {
+                    TextEditor(text: $phrase)
+                        .frame(minHeight: 140)
+                        .font(.body.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .privacySensitive()
+                } footer: {
+                    Text("A Cardano-only account: it holds ADA and cNIGHT and can register for DUST, but has no Midnight balance. Its phrase is stored encrypted under this wallet's key.")
+                }
+            }
+            .navigationTitle("Import Cardano account")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Import") {
+                        Task {
+                            await model.importCardanoAccount(phrase: phrase, label: label)
+                            if model.error == nil { dismiss() }
+                        }
+                    }
+                    .disabled(phrase.split(whereSeparator: \.isWhitespace).count < 12 || model.busy)
+                }
+            }
         }
     }
 }

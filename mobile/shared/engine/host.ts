@@ -195,6 +195,8 @@ export interface Session {
   readonly unlocked: UnlockedWallet;
   /** The recovery phrase, for Cardano signing; absent for wallets imported from a seed. */
   readonly mnemonic?: string;
+  /** Phrases of this wallet's imported Cardano accounts, by account id. */
+  readonly cardanoImported: Map<string, string>;
 }
 
 /** Unlocked wallets by name; their secrets never leave this page. */

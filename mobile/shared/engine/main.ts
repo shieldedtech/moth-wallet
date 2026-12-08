@@ -6,7 +6,6 @@ import './polyfills';
 import { deserializeActivity } from 'moth-ext/messaging/activity-json';
 import { NIGHT_TOKEN_ID } from '@shieldedtech/moth-wallet/types/tokens';
 import { parseNightAmount } from '@shieldedtech/moth-wallet/wallet/night-amount';
-import { resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
 import { LOVELACE_FOR_REGISTRATION } from '@shieldedtech/moth-wallet/cardano/blueprint';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
 import {
@@ -24,6 +23,7 @@ import {
   type EndpointOverride,
 } from './host';
 import { connector } from './connector';
+import { cardanoContext } from './cardano';
 
 declare global {
   interface Window {
@@ -41,14 +41,10 @@ interface Transfer {
 
 const scope = (name: string, network: string) => ({ seedHex: seedOf(name), walletName: name, network: networkConfig(network) });
 
-function cardanoConfig(network: string, blockfrostProjectId?: string) {
-  return resolveCardanoNetwork(network, blockfrostProjectId ? { blockfrostProjectId } : {});
-}
-
-function mnemonicOf(name: string): string {
-  const { mnemonic } = sessionOf(name);
-  if (!mnemonic) throw new Error('This wallet was imported from a seed, so it has no Cardano keys.');
-  return mnemonic;
+/** The active Cardano account's signing fields, for an `os/cardano*` call. */
+async function signer(name: string, network: string, projectId?: string) {
+  const { mnemonic, config, accountIndex } = await cardanoContext(name, network, projectId);
+  return { mnemonic, config, accountIndex };
 }
 
 const api = {
@@ -85,7 +81,13 @@ const api = {
   async unlock(name: string, passphrase: string, network: string) {
     const unlocked = await call('os/walletUnlock', { name, passphrase, network });
     const backup = await call('os/walletExportPhrase', { name, passphrase, network, as: 'backup' });
-    sessions.set(name, { unlocked, mnemonic: backup.kind === 'mnemonic' ? backup.value : undefined });
+    // Imported Cardano accounts' phrases are encrypted under the same passphrase.
+    const imported = await call('os/cardanoImportedPhrases', { network, walletName: name, passphrase }).catch(() => ({}));
+    sessions.set(name, {
+      unlocked,
+      mnemonic: backup.kind === 'mnemonic' ? backup.value : undefined,
+      cardanoImported: new Map(Object.entries(imported)),
+    });
     return api.addresses(name, network);
   },
 
@@ -216,38 +218,68 @@ const api = {
   /** Lovelace a registration locks at the mapping validator; deregistering returns it. */
   cardanoRegistrationLovelace: () => String(LOVELACE_FOR_REGISTRATION),
 
-  cardanoAddresses: (name: string, network: string) =>
-    call('os/cardanoAddresses', { mnemonic: mnemonicOf(name), config: cardanoConfig(network) }),
+  cardanoAddresses: async (name: string, network: string) => {
+    const { mnemonic, config, accountIndex } = await signer(name, network);
+    return call('os/cardanoAddresses', { mnemonic, config, accountIndex });
+  },
 
-  cardanoStatus: (name: string, network: string, projectId: string) =>
-    call('os/cardanoStatus', {
-      mnemonic: mnemonicOf(name),
-      config: cardanoConfig(network, projectId),
-      indexerUrl: networkConfig(network).indexerUrl,
-    }),
+  cardanoStatus: async (name: string, network: string, projectId: string) =>
+    call('os/cardanoStatus', { ...(await signer(name, network, projectId)), indexerUrl: networkConfig(network).indexerUrl }),
 
-  /** Registers the Cardano stake key's cNIGHT to generate DUST for `receiver`, or this wallet. */
-  cardanoRegister: (name: string, network: string, projectId: string, receiver?: string) =>
+  /** Registers the Cardano account's cNIGHT to generate DUST for `receiver`, or this wallet. */
+  cardanoRegister: async (name: string, network: string, projectId: string, receiver?: string) =>
     call('os/cardanoRegister', {
-      mnemonic: mnemonicOf(name),
-      config: cardanoConfig(network, projectId),
+      ...(await signer(name, network, projectId)),
       receiver: receiver || api.addresses(name, network).dust,
     }),
 
   /** Points an existing registration's DUST at another DUST address, in one transaction. */
-  cardanoUpdate: (name: string, network: string, projectId: string, receiver: string) =>
-    call('os/cardanoUpdate', { mnemonic: mnemonicOf(name), config: cardanoConfig(network, projectId), receiver }),
+  cardanoUpdate: async (name: string, network: string, projectId: string, receiver: string) =>
+    call('os/cardanoUpdate', { ...(await signer(name, network, projectId)), receiver }),
 
   /** Sends ADA and/or cNIGHT (base units, decimal strings) on Cardano. */
-  cardanoSend: (name: string, network: string, projectId: string, to: string, lovelace: string, cnight: string) =>
-    call('os/cardanoSend', {
-      mnemonic: mnemonicOf(name),
-      config: cardanoConfig(network, projectId),
-      request: { to, lovelace, cnight },
-    }),
+  cardanoSend: async (name: string, network: string, projectId: string, to: string, lovelace: string, cnight: string) =>
+    call('os/cardanoSend', { ...(await signer(name, network, projectId)), request: { to, lovelace, cnight } }),
 
-  cardanoDeregister: (name: string, network: string, projectId: string) =>
-    call('os/cardanoDeregister', { mnemonic: mnemonicOf(name), config: cardanoConfig(network, projectId) }),
+  cardanoDeregister: async (name: string, network: string, projectId: string) =>
+    call('os/cardanoDeregister', await signer(name, network, projectId)),
+
+  // --- Cardano accounts (the extension's Cardano account switcher) ---
+
+  cardanoAccounts: (name: string, network: string) => call('os/cardanoAccountList', { network, walletName: name }),
+
+  /** Adds the next CIP-1852 index of the wallet's own phrase, and selects it. */
+  cardanoAccountAdd: (name: string, network: string, label?: string) => {
+    if (!sessionOf(name).mnemonic) throw new Error('This wallet was imported from a seed, so it has no phrase to derive Cardano accounts from.');
+    return call('os/cardanoAccountAdd', { network, walletName: name, ...(label ? { label } : {}) });
+  },
+
+  /** Imports a Cardano-only account from its own phrase, encrypted under the wallet passphrase. */
+  async cardanoAccountImport(name: string, network: string, mnemonic: string, passphrase: string, label?: string) {
+    const phrase = mnemonic.trim().split(/\s+/).join(' ').toLowerCase();
+    const { list, id } = await call('os/cardanoAccountImport', {
+      network,
+      walletName: name,
+      mnemonic: phrase,
+      passphrase,
+      ...(label ? { label } : {}),
+    });
+    sessionOf(name).cardanoImported.set(id, phrase);
+    return list;
+  },
+
+  cardanoAccountSelect: (name: string, network: string, id: string) =>
+    call('os/cardanoAccountSelect', { network, walletName: name, id }),
+
+  cardanoAccountRename: (name: string, network: string, id: string, label: string) =>
+    call('os/cardanoAccountRename', { network, walletName: name, id, label }),
+
+  /** Removing an imported account destroys Moth's only copy of its phrase. */
+  async cardanoAccountRemove(name: string, network: string, id: string) {
+    const list = await call('os/cardanoAccountRemove', { network, walletName: name, id });
+    sessions.get(name)?.cardanoImported.delete(id);
+    return list;
+  },
 
   connector,
 };

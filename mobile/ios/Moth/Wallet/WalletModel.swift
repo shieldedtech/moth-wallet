@@ -265,7 +265,7 @@ final class WalletModel: ObservableObject {
             status = "Switching to \(to)…"
             addresses = try await engine!.call("setNetwork", [activeName, network, to], as: Addresses.self)
             try await refreshAccounts()
-            try await engine!.run("connector.setActive", [activeName, to])
+            try await activateConnector()
         }
         startSync()
     }
@@ -541,7 +541,7 @@ final class WalletModel: ObservableObject {
         await perform {
             let passphrase = try await Vault.passphrase(for: activeName, reason: "Unlock your Moth wallet")
             addresses = try await engine!.call("unlock", [activeName, passphrase, network], as: Addresses.self)
-            try await engine!.run("connector.setActive", [activeName, network])
+            try await activateConnector()
             phase = .unlocked
             noteActivity()
             watchIdle()
@@ -566,6 +566,7 @@ final class WalletModel: ObservableObject {
         addresses = nil
         cardano = nil
         cardanoProblem = nil
+        cardanoAccounts = nil
     }
 
     // MARK: Transactions
@@ -670,6 +671,7 @@ final class WalletModel: ObservableObject {
             Vault.setSecret(trimmed, for: blockfrostKeyForNetwork)
         }
         objectWillChange.send()
+        if phase == .unlocked { Task { try? await activateConnector() } }
     }
 
     /// The Cardano network this account's Midnight network pairs with.
@@ -754,7 +756,59 @@ final class WalletModel: ObservableObject {
         return try await engine!.call("cardanoSend", [activeName, network, projectId, to, lovelace, cnight], as: Sent.self).txHash
     }
 
+    // MARK: Cardano accounts
+
+    /// This wallet's Cardano accounts on its network, and which one Cardano screens and CIP-30 use.
+    @Published private(set) var cardanoAccounts: CardanoAccountList?
+
+    func loadCardanoAccounts() async {
+        cardanoAccounts = try? await engine!.call("cardanoAccounts", [activeName, network], as: CardanoAccountList.self)
+    }
+
+    private func changeCardanoAccounts(_ work: () async throws -> CardanoAccountList) async {
+        await perform {
+            cardanoAccounts = try await work()
+            cardano = nil
+        }
+        await refreshCardano()
+    }
+
+    func addCardanoAccount(label: String) async {
+        await changeCardanoAccounts {
+            try await engine!.call("cardanoAccountAdd", [activeName, network, label.isEmpty ? NSNull() : label], as: CardanoAccountList.self)
+        }
+    }
+
+    /// Imports a Cardano-only account from its own phrase, encrypted under this wallet's passphrase.
+    func importCardanoAccount(phrase: String, label: String) async {
+        await changeCardanoAccounts {
+            let passphrase = try await Vault.passphrase(for: activeName, reason: "Import a Cardano account")
+            return try await engine!.call("cardanoAccountImport", [activeName, network, phrase, passphrase, label.isEmpty ? NSNull() : label],
+                                          as: CardanoAccountList.self)
+        }
+    }
+
+    func selectCardanoAccount(_ id: String) async {
+        await changeCardanoAccounts { try await engine!.call("cardanoAccountSelect", [activeName, network, id], as: CardanoAccountList.self) }
+    }
+
+    func renameCardanoAccount(_ id: String, to label: String) async {
+        await perform {
+            cardanoAccounts = try await engine!.call("cardanoAccountRename", [activeName, network, id, label], as: CardanoAccountList.self)
+        }
+    }
+
+    func removeCardanoAccount(_ id: String) async {
+        await changeCardanoAccounts { try await engine!.call("cardanoAccountRemove", [activeName, network, id], as: CardanoAccountList.self) }
+    }
+
     // MARK: DApp connector
+
+    /// Points the connector at the active account, with its Cardano network's Blockfrost project
+    /// so CIP-30 can read the chain.
+    private func activateConnector() async throws {
+        try await engine!.run("connector.setActive", [activeName, network, blockfrostProjectId ?? NSNull()])
+    }
 
     /// Answers one DApp call; `origin` comes from the requesting frame, never from the page.
     func connectorRequest(origin: String, method: String, paramsJson: String) async -> String {
@@ -776,7 +830,7 @@ final class WalletModel: ObservableObject {
     /// Answers a DApp request. Approving one that spends or signs needs Face ID when option 1 is
     /// on; if the user cancels Face ID, the request stays open.
     func respond(to approval: ApprovalRequest, approved: Bool) async {
-        if approved, ["balance", "transfer", "submit", "signData", "deriveAppSecret", "shieldedCoins"].contains(approval.kind) {
+        if approved, ["balance", "transfer", "submit", "signData", "deriveAppSecret", "shieldedCoins", "cardanoSign"].contains(approval.kind) {
             do {
                 try await authorize("Approve \(approval.origin)'s request")
             } catch VaultError.canceled {
@@ -950,6 +1004,21 @@ struct ProtocolStatus: Decodable {
     let ledger: String
     let phase: Phase
     let wallets: Wallets
+}
+
+/// A wallet's Cardano accounts (moth core's CardanoAccountList).
+struct CardanoAccountList: Decodable, Equatable {
+    struct Account: Decodable, Identifiable, Equatable {
+        let id: String
+        let label: String
+        /// "derived" (an index of the wallet's own phrase) or "imported" (its own phrase).
+        let kind: String
+        let accountIndex: Int
+    }
+    let accounts: [Account]
+    let activeId: String
+
+    var active: Account? { accounts.first { $0.id == activeId } ?? accounts.first }
 }
 
 private struct CardanoAddress: Decodable { let address: String }

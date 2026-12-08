@@ -4,7 +4,7 @@
 // The origin is supplied by Swift from the requesting frame's security origin, never by the page.
 import type { ConnectionStatus, Configuration, DesiredInput, DesiredOutput, ErrorCode } from '@midnightntwrk/dapp-connector-api';
 import type { APIError } from '@midnightntwrk/dapp-connector-api';
-import { connectorError, describeErrorFields } from 'moth-ext/connector/errors';
+import { CIP30_CODES, asCip30Error, connectorError, describeCip30Error, describeErrorFields } from 'moth-ext/connector/errors';
 import { encodeBigintJson, decodeBigintJson } from 'moth-ext/messaging/bigint-json';
 import { isProtocolKeyLocation } from 'moth-ext/connector/constants';
 import type {
@@ -16,6 +16,7 @@ import type {
 } from 'moth-ext/offscreen/messaging';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
 import { addressOn, call, emit, networkConfig, sessions, type Session } from './host';
+import { cardanoContext } from './cardano';
 
 // --- Grants ------------------------------------------------------------------------
 
@@ -44,6 +45,8 @@ const isAllowed = (origin: string, networkId: string) => loadGrants()[origin]?.n
 // --- Active wallet -----------------------------------------------------------------------
 
 let active: { name: string; network: string } | null = null;
+/** The Blockfrost project for the active account's Cardano network; CIP-30 chain reads need it. */
+let blockfrostProjectId: string | null = null;
 
 function requireSession(): { session: Session; name: string; network: string } {
   const session = active && sessions.get(active.name);
@@ -428,7 +431,84 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
   }
 }
 
-function toWireError(err: unknown): { code: ErrorCode; reason: string } {
+// --- CIP-30 (the extension's dispatchCip30) -----------------------------------------------
+
+/** CIP-30 methods that only derive, so they need no Blockfrost project id. */
+const CIP30_OFFLINE = new Set([
+  'getNetworkId',
+  'getUsedAddresses',
+  'getUnusedAddresses',
+  'getChangeAddress',
+  'getRewardAddresses',
+  'getExtensions',
+]);
+
+/** CIP-30 methods that spend or sign, and so must be approved every time. */
+const CIP30_SIGNING = new Set(['signTx', 'signData', 'submitTx']);
+
+async function dispatchCip30(origin: string, method: string, params: unknown[]): Promise<unknown> {
+  if (method === 'isEnabled') {
+    const current = active && sessions.get(active.name) ? active : null;
+    return current ? isAllowed(origin, current.network) : false;
+  }
+
+  if (method === 'enable') {
+    const { name, network } = requireSession();
+    if (!isAllowed(origin, network)) {
+      await approve('connect', origin, { networkId: network, cardano: true }, 'User rejected the connection request');
+      saveGrants({ ...loadGrants(), [origin]: { networkId: network, grantedAt: Date.now() } });
+    }
+    // Fail here rather than at the first getBalance: a dApp that enabled reasonably assumes
+    // the wallet can answer.
+    await cardanoContext(name, network);
+    return true;
+  }
+
+  // From here every rejection is in CIP-30's own vocabulary, which Cardano dApps switch on.
+  const current = active && sessions.get(active.name) ? active : null;
+  if (!current || !isAllowed(origin, current.network)) {
+    throw { code: CIP30_CODES.apiRefused, info: `${origin} is not authorized; call enable() first` };
+  }
+  const { name, network } = current;
+  if (!CIP30_OFFLINE.has(method) && !blockfrostProjectId) {
+    throw new Error('Add a Cardano Blockfrost project ID in Moth Settings first.');
+  }
+  // Resolved before any prompt and reused to sign, so the key that signs is the one the
+  // approval named, even if the active account changes meanwhile.
+  const context = await cardanoContext(name, network, blockfrostProjectId);
+  const { mnemonic, config, accountIndex } = context;
+
+  if (CIP30_SIGNING.has(method)) {
+    // Decoded before the prompt: an approval the user cannot read is a blind signature.
+    const preview = await call('os/cardanoDescribeSigning', {
+      mnemonic,
+      config,
+      method: method as 'signTx' | 'signData' | 'submitTx',
+      params,
+      accountIndex,
+    });
+    const approved = await requestApproval('cardanoSign', origin, {
+      method,
+      cardanoNetwork: config.network,
+      walletName: name,
+      accountLabel: context.account.label,
+      accountKind: context.account.kind,
+      preview,
+    });
+    if (!approved) {
+      const info = 'User rejected the request';
+      if (method === 'signTx') throw { code: CIP30_CODES.txSignUserDeclined, info };
+      if (method === 'signData') throw { code: CIP30_CODES.dataSignUserDeclined, info };
+      throw { code: CIP30_CODES.txSendRefused, info };
+    }
+  }
+  return call('os/cardanoCip30', { mnemonic, config, method, params, accountIndex });
+}
+
+function toWireError(err: unknown): { code: ErrorCode; reason: string; cip30?: unknown } {
+  // A CIP-30 error has a numeric code (or only maxSize); carry it intact for the page.
+  const cip30 = asCip30Error(err);
+  if (cip30) return { code: 'InternalError', reason: describeCip30Error(cip30), cip30 };
   const api = err as Partial<APIError>;
   if (api?.type === 'DAppConnectorAPIError' && api.code) return { code: api.code, reason: String(api.reason ?? api.message) };
   const detail = describeErrorFields(err);
@@ -439,9 +519,10 @@ function toWireError(err: unknown): { code: ErrorCode; reason: string } {
 // --- API for Swift -------------------------------------------------------------------------
 
 export const connector = {
-  /** Sets the wallet DApps talk to; null when locked. */
-  setActive(name: string | null, network?: string) {
+  /** Sets the wallet DApps talk to (null when locked), and its Cardano network's Blockfrost project. */
+  setActive(name: string | null, network?: string, projectId?: string | null) {
     active = name && network ? { name, network } : null;
+    blockfrostProjectId = active ? (projectId ?? null) : null;
     if (!active) connector.rejectAll();
   },
 
@@ -449,7 +530,11 @@ export const connector = {
   async request(origin: string, method: string, paramsJson: string): Promise<string> {
     try {
       const params = decodeBigintJson<unknown[]>(paramsJson);
-      const result = await dispatch(origin, method, Array.isArray(params) ? params : []);
+      const args = Array.isArray(params) ? params : [];
+      // `cardano.*` is the CIP-30 bridge; a Cardano dApp cannot reach a Midnight method, or the reverse.
+      const result = method.startsWith('cardano.')
+        ? await dispatchCip30(origin, method.slice('cardano.'.length), args)
+        : await dispatch(origin, method, args);
       return JSON.stringify({ ok: true, resultJson: encodeBigintJson(result) });
     } catch (err) {
       return JSON.stringify({ ok: false, error: toWireError(err) });
