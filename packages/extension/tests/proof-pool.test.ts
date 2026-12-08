@@ -304,6 +304,40 @@ describe('proof pool timeouts', () => {
     expect(JSON.stringify(reply?.error)).toContain('params k=14 did not answer within 0.5 s');
   });
 
+  it('never logs a contract address from a dApp key location', async () => {
+    const lines: string[] = [];
+    const address = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const location = `contract:${address}/increment?vk=deadbeef`;
+    const failing: WasmKeyMaterialProvider = {
+      lookupKey: vi.fn(async () => {
+        throw new Error(`no key for ${location}`);
+      }),
+      getParams: vi.fn(async () => new Uint8Array()),
+    };
+    const pool = createProofPool({ size: 1, spawn: () => new FakeWorker(), jobTimeoutMs: 1_000, keyTimeoutMs: 60_000, log: (l) => lines.push(l) });
+    const proof = pool.provider(failing, 'v2').prove(preimage, location);
+    const worker = FakeWorker.all[0]!;
+    const job = worker.jobs()[0] as { id: number };
+    worker.emit({ id: job.id, reqId: 1, req: 'lookupKey', keyLocation: location });
+    await flush();
+    const outcome = expect(proof).rejects.toThrow('it was proving');
+    vi.advanceTimersByTime(1_000);
+    await outcome;
+    expect(lines.some((l) => l.includes('key contract:…/increment failed'))).toBe(true);
+    expect(lines.join('\n')).not.toContain(address);
+    expect(lines.join('\n')).not.toContain('deadbeef');
+  });
+
+  it('logs a worker crash against the job it was running', async () => {
+    const lines: string[] = [];
+    const pool = createProofPool({ size: 1, spawn: () => new FakeWorker(), log: (l) => lines.push(l) });
+    const proof = pool.provider(keys, 'v2').prove(preimage, 'a');
+    const outcome = expect(proof).rejects.toThrow('Proof worker failed: boom');
+    FakeWorker.all[0]!.crash();
+    await outcome;
+    expect(lines.some((l) => /job \d+: \w+ failed after [\d.]+ s: Proof worker failed: boom/.test(l))).toBe(true);
+  });
+
   it('does not fire on a job that finishes in time', async () => {
     const pool = createProofPool({ size: 1, spawn: () => new FakeWorker(), jobTimeoutMs: 1_000, log: quiet });
     const proof = pool.provider(keys, 'v2').prove(preimage, 'a');
