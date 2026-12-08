@@ -9,6 +9,10 @@ Part of [Moth](https://github.com/shieldedtech/moth-wallet).
 > **Experimental — use at your own risk.** This is unaudited software provided AS-IS with no
 > warranty, for development and testing only. Do not use it with real funds on mainnet.
 
+Every command refuses `--network mainnet` (and `config set default-network mainnet`). To run one
+command on mainnet anyway, set `MOTH_ALLOW_MAINNET=1` in its environment; the warning still
+prints. It is meant for testing against mainnet, not for holding funds you care about.
+
 ## Install
 
 ```bash
