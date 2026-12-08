@@ -9,7 +9,20 @@ import { parseNightAmount } from '@shieldedtech/moth-wallet/wallet/night-amount'
 import { resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
 import { LOVELACE_FOR_REGISTRATION } from '@shieldedtech/moth-wallet/cardano/blueprint';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
-import { addressOn, call, emit, networkConfig, plainBalances, seedOf, sessionOf, sessions, tipHeight } from './host';
+import {
+  addressOn,
+  call,
+  defaultEndpoints,
+  emit,
+  networkConfig,
+  plainBalances,
+  seedOf,
+  sessionOf,
+  sessions,
+  setEndpointOverride,
+  tipHeight,
+  type EndpointOverride,
+} from './host';
 import { connector } from './connector';
 
 declare global {
@@ -56,6 +69,12 @@ const api = {
     return { name: info.name };
   },
 
+  /** Imports a wallet from a hex seed (no recovery phrase, so no Cardano keys). */
+  async importSeed(name: string, seed: string, passphrase: string, network: string) {
+    const info = await call('os/walletImport', { name, seed: seed.trim().replace(/^0x/i, ''), passphrase, network });
+    return { name: info.name };
+  },
+
   setLabel: (name: string, label: string, network: string) => call('os/walletSetLabel', { name, label, network }),
 
   async remove(name: string, network: string) {
@@ -82,8 +101,29 @@ const api = {
   },
 
   /** The recovery phrase (or hex seed, for seed-imported wallets), decrypted with the keystore passphrase. */
-  exportPhrase: (name: string, passphrase: string, network: string) =>
-    call('os/walletExportPhrase', { name, passphrase, network, as: 'backup' }),
+  exportPhrase: (name: string, passphrase: string, network: string, as: 'backup' | 'seed' = 'backup') =>
+    call('os/walletExportPhrase', { name, passphrase, network, as }),
+
+  /** This account's NIGHT coins: value, whether registered or booked, and when each arrived. */
+  nightCoins: (name: string, network: string) => call('os/nightCoins', scope(name, network)),
+
+  /** Whether `network`'s pre-seed reference is ready, and live progress while it builds. */
+  preseedStatus: (network: string) => call('os/preseedStatus', { network: networkConfig(network) }),
+
+  /** Starts building `network`'s pre-seed reference in the background. */
+  preseedWarm: (network: string) => call('os/preseedWarm', { network: networkConfig(network) }),
+
+  /** Where the wallets stand on the protocol version line (null before sync starts). */
+  protocolStatus: () => call('os/protocolStatus', undefined),
+
+  /** Request counts by host and recent failures, for diagnostics. */
+  requestStats: () => call('os/requestStats', undefined),
+  /** The same, as indented JSON for the diagnostics screen. */
+  requestStatsJson: async () => JSON.stringify(await call('os/requestStats', undefined), null, 1),
+  requestStatsReset: () => call('os/requestStatsReset', undefined),
+
+  /** Validates a typed DUST receiver (bech32m DUST address) for a cNIGHT registration. */
+  resolveDustReceiver: (input: string) => call('os/cardanoResolveReceiver', { input: input.trim() }),
 
   async lock(name: string) {
     sessions.delete(name);
@@ -98,7 +138,41 @@ const api = {
     return api.addresses(name, to);
   },
 
+  /** Starts sync (or joins the one running) and resolves once every cache is restored and the
+   *  engine is up. That can take minutes, so Swift does not hold its busy state across it. */
   sync: (name: string, network: string) => call('os/syncEnsure', scope(name, network)),
+
+  /** The extension's "Clear cache and resync", first half: stops sync (bounded wait) and forgets
+   *  this account's sync state, pending submissions and the network's pre-seed reference.
+   *  Swift then calls `sync`. */
+  resetCache: (name: string, network: string) =>
+    call('os/syncCacheReset', { walletName: name, network: networkConfig(network) }),
+
+  /** Stops sync and clears this account's sync state on `network`, keeping the network's
+   *  pre-seed reference: what the extension does after the indexer URL changes. */
+  clearCache: (name: string, network: string) =>
+    call('os/syncCacheClear', { walletName: name, networkIds: [networkConfig(network).id] }),
+
+  /** Stops sync, keeping its cache (bounded wait). */
+  stopSync: () => call('os/syncStop', undefined),
+
+  /** Rescans shielded coins only; DUST is kept. `started` is false while a transaction is in flight. */
+  rebuildShielded: (name: string, network: string) => call('os/shieldedRebuild', scope(name, network)),
+
+  /** Rescans DUST records only. `started` is false while a transaction is in flight. */
+  rebuildDust: (name: string, network: string) => call('os/dustRebuild', scope(name, network)),
+
+  /** Sets (or, with empty values, clears) the node and indexer URLs used on `network`. */
+  setEndpoints: (network: string, override: EndpointOverride) => setEndpointOverride(network, override),
+
+  /** The preset node and indexer URLs for `network`, and the ones in use. */
+  endpoints: (network: string) => {
+    const { nodeUrl, indexerUrl } = networkConfig(network);
+    return { defaults: defaultEndpoints(network), nodeUrl, indexerUrl };
+  },
+
+  /** Dials the node relay now instead of waiting for the next backoff step. */
+  relayRetry: () => call('os/relayRetry', undefined),
 
   async balances(name: string, network: string) {
     return plainBalances(deserializeBalances(await call('os/balancesGet', scope(name, network))));

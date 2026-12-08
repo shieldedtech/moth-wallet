@@ -22,6 +22,10 @@ struct HomeView: View {
 private struct WalletTab: View {
     @EnvironmentObject private var model: WalletModel
     @State private var sheet: Sheet?
+    @State private var naming: String?
+    @State private var tokenName = ""
+    /// Bumped when a token is renamed, so rows read the new name.
+    @State private var namesVersion = 0
 
     enum Sheet: Identifiable {
         case receive
@@ -56,6 +60,7 @@ private struct WalletTab: View {
                                 BalanceRow(name: Token.label(id), detail: "unshielded token", amount: b.unshielded[id] ?? "0")
                             }
                             .buttonStyle(BalanceButtonStyle())
+                            .contextMenu { tokenActions(id) }
                         }
                         ForEach(b.shielded.keys.sorted(), id: \.self) { id in
                             Button { sheet = .send(chain: "midnight", kind: .shielded, token: id) } label: {
@@ -63,6 +68,7 @@ private struct WalletTab: View {
                                            amount: id == night ? Amount.format(b.shielded[id] ?? "0", decimals: Amount.nightDecimals, places: 6) : b.shielded[id] ?? "0")
                             }
                             .buttonStyle(BalanceButtonStyle())
+                            .contextMenu { if id != night { tokenActions(id) } }
                         }
                         if let cardano = model.cardano {
                             Button { sheet = .send(chain: "cardano") } label: {
@@ -116,7 +122,20 @@ private struct WalletTab: View {
                 case let .send(chain, kind, token): SendView(chain: chain, kind: kind, token: token)
                 }
             }
+            .alert("Token name", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+                TextField("Name", text: $tokenName)
+                Button("Save") { if let id = naming { Token.setName(tokenName, for: id); namesVersion += 1 } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Shown instead of the token id on this phone. Leave it empty to show the id.")
+            }
+            .id(namesVersion)
         }
+    }
+
+    @ViewBuilder private func tokenActions(_ id: String) -> some View {
+        Button { tokenName = Token.names[id] ?? ""; naming = id } label: { Label("Name this token", systemImage: "pencil") }
+        Button { Clipboard.copy(id) } label: { Label("Copy token id", systemImage: "doc.on.doc") }
     }
 }
 
@@ -129,8 +148,21 @@ enum Clipboard {
 }
 
 enum Token {
-    /// Tokens other than NIGHT have no registry yet, so they are shown by a short id.
-    static func label(_ id: String) -> String { "\(id.prefix(8))…" }
+    private static let namesKey = "tokenNames"
+
+    /// Names the user gave tokens on this phone, by token id (the extension keeps the same map).
+    static var names: [String: String] { UserDefaults.standard.dictionary(forKey: namesKey) as? [String: String] ?? [:] }
+
+    /// Tokens other than NIGHT have no registry yet: the user's name for one, else a short id.
+    static func label(_ id: String) -> String { names[id] ?? "\(id.prefix(8))…" }
+
+    /// Sets (or, when empty, clears) a token's name.
+    static func setName(_ name: String, for id: String) {
+        var all = names
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        all[id] = trimmed.isEmpty ? nil : String(trimmed.prefix(32))
+        UserDefaults.standard.set(all, forKey: namesKey)
+    }
 }
 
 private struct SyncStatus: View {
@@ -144,12 +176,78 @@ private struct SyncStatus: View {
                 ProgressView()
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.status.isEmpty ? "Syncing…" : model.status).font(.subheadline).lineLimit(2)
-                if model.balances?.synced != true, let p = model.balances?.progress {
-                    ProgressView(value: p).tint(Theme.accent)
+                // The progress line names each sub-wallet, so let it wrap rather than truncate.
+                Text(model.status.isEmpty ? "Syncing…" : model.status).font(.subheadline)
+                    .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                if let b = model.balances, !b.synced {
+                    if let p = b.progress {
+                        HStack {
+                            ProgressView(value: p).tint(Theme.accent)
+                            Text("\(Int((p * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let eta = b.etaSeconds, eta > 0 {
+                        Text("About \(Self.duration(eta)) left").font(.caption).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("Details") {
+                        part("Shielded", b.fraction(\.shielded, synced: \.shielded))
+                        part("Unshielded", b.fraction(\.unshielded, synced: \.unshielded))
+                        part("DUST", b.fraction(\.dust, synced: \.dust))
+                    }
+                    .font(.caption)
+                }
+                if let relay = model.relay, relay.status == "unreachable" {
+                    RelayBanner(relay: relay)
                 }
             }
         }
+    }
+
+    private func part(_ name: String, _ fraction: Double?) -> some View {
+        HStack {
+            Text(name).frame(width: 80, alignment: .leading)
+            ProgressView(value: fraction ?? 0).tint(Theme.accent)
+            Text(fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "—").monospacedDigit().frame(width: 40, alignment: .trailing)
+        }
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let f = DateComponentsFormatter()
+        f.allowedUnits = seconds >= 3600 ? [.hour, .minute] : seconds >= 60 ? [.minute] : [.second]
+        f.unitsStyle = .short
+        return f.string(from: seconds) ?? "\(Int(seconds))s"
+    }
+}
+
+/// The node can't be reached: balances still update, but sending can't (extension relay-status).
+private struct RelayBanner: View {
+    @EnvironmentObject private var model: WalletModel
+    let relay: RelayState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(relay.reason == "forbidden" ? "The node refused the connection" : "Can’t reach the node",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+            Text(relay.reason == "forbidden"
+                 ? "This endpoint is rejecting this wallet. Sending is unavailable; balances are unaffected."
+                 : "Balances are up to date, but sending is unavailable until the connection returns.")
+                .font(.caption)
+            Text(detail).font(.caption2).foregroundStyle(.secondary)
+            Button("Retry now") { Task { await model.retryRelay() } }
+                .font(.caption).disabled(model.busy)
+        }
+        .padding(.top, 4)
+    }
+
+    private var detail: String {
+        var parts = [relay.httpStatus.map { "HTTP \($0)" } ?? "No response",
+                     relay.attempts == 1 ? "1 attempt" : "\(relay.attempts) attempts"]
+        if let next = relay.nextRetryAt {
+            let seconds = Int((next / 1000 - Date().timeIntervalSince1970).rounded())
+            parts.append(seconds > 0 ? "next retry in \(seconds)s" : "retrying now")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

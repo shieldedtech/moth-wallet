@@ -67,7 +67,22 @@ struct CardanoStatus: Decodable, Equatable {
 }
 
 /// Networks Moth offers, the default for new wallets first; preview syncs fastest.
-let mothNetworks = ["preview", "preprod"]
+/// The order and set match the extension (core's SUPPORTED_NETWORKS).
+let mothNetworks = ["preview", "preprod", "devnet", "qanet", "local", "undeployed", "mainnet"]
+
+/// Networks carrying real value: offered only with developer mode on, as in the extension.
+/// An account already on one always keeps seeing it, so it is never stranded.
+let valueBearingNetworks: Set<String> = ["mainnet"]
+
+let networkDescriptions = [
+    "mainnet": "Live production network",
+    "devnet": "Development and testing",
+    "preview": "Preview upcoming changes",
+    "preprod": "Pre-production testing",
+    "qanet": "Quality assurance network",
+    "local": "midnight-node local-env on this machine",
+    "undeployed": "Local devnet stack on this machine",
+]
 
 /// App state: the accounts, which one is unlocked, and what the engine reports.
 @MainActor
@@ -95,6 +110,9 @@ final class WalletModel: ObservableObject {
     @Published private(set) var busy = false
     /// DApp requests waiting for the user, oldest first.
     @Published private(set) var approvals: [ApprovalRequest] = []
+    /// Whether the node relay is reachable; nil until the worker first reports.
+    @Published private(set) var relay: RelayState?
+    private var lastProgressLogged = Date.distantPast
 
     private(set) var engine: Engine?
     /// Whether the locked screen asks for Face ID when it appears: at launch and after setup
@@ -109,7 +127,7 @@ final class WalletModel: ObservableObject {
     func start() async {
         do {
             try NativeProver.start()
-            let engine = Engine()
+            let engine = Engine(endpoints: Self.savedEndpoints())
             engine.onEvent = { [weak self] in self?.handle($0) }
             self.engine = engine
             try await refreshAccounts()
@@ -186,6 +204,26 @@ final class WalletModel: ObservableObject {
         }
     }
 
+    /// Imports an account from a hex seed. It has no recovery phrase, so no Cardano keys.
+    func restore(seed: String, network: String? = nil) async {
+        await lockIfUnlocked()
+        let name = newAccountName()
+        let network = network ?? self.network
+        await perform {
+            let passphrase = try Vault.create(for: name)
+            do {
+                _ = try await engine!.call("importSeed", [name, seed, passphrase, network], as: Created.Name.self)
+            } catch {
+                Vault.remove(for: name)
+                throw error
+            }
+            try await refreshAccounts()
+            setActive(name)
+            promptOnLockedScreen = true
+            phase = .locked
+        }
+    }
+
     func switchTo(_ account: Account) async {
         guard account.name != activeName else { return }
         await lockIfUnlocked()
@@ -228,14 +266,196 @@ final class WalletModel: ObservableObject {
             addresses = try await engine!.call("setNetwork", [activeName, network, to], as: Addresses.self)
             try await refreshAccounts()
             try await engine!.run("connector.setActive", [activeName, to])
-            try await engine!.run("sync", [activeName, to])
         }
+        startSync()
+    }
+
+    /// Starts sync for the active account without holding `busy`. The engine's `sync` returns
+    /// only once every cache is restored, which can take minutes (or, with a broken cache,
+    /// never), and the repair actions must stay usable meanwhile.
+    private func startSync() {
+        syncGeneration += 1
+        let generation = syncGeneration, name = activeName, net = network
+        guard let engine else { return }
+        Task { [weak self] in
+            do {
+                try await engine.run("sync", [name, net])
+            } catch {
+                DebugLog.write("sync start failed: \(error.localizedDescription)")
+                // A start that a later one (a resync, a network switch, a lock) replaced fails
+                // as it is stopped; only the current one's failure is the user's business.
+                guard let self, generation == self.syncGeneration, self.phase == .unlocked else { return }
+                self.error = error.localizedDescription
+            }
+        }
+    }
+    private var syncGeneration = 0
+
+    /// Runs engine work that ends in a sync restart without holding `busy`; failures are
+    /// logged and shown, as `perform` does.
+    private func unattended(_ label: String, _ work: @escaping (Engine) async throws -> Void) {
+        guard let engine else { return }
+        Task { [weak self] in
+            do {
+                try await work(engine)
+            } catch {
+                DebugLog.write("\(label) failed: \(error.localizedDescription)")
+                self?.error = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Endpoints
+
+    private static let endpointsKey = "endpoints"
+
+    /// Node and indexer URL overrides by network; a network with none uses Moth's presets.
+    static func savedEndpoints() -> [String: [String: String]] {
+        UserDefaults.standard.dictionary(forKey: endpointsKey) as? [String: [String: String]] ?? [:]
+    }
+
+    /// The node and indexer URLs this network uses now, and its presets.
+    func endpoints() async throws -> Endpoints {
+        try await engine!.call("endpoints", [network], as: Endpoints.self)
+    }
+
+    /// Saves node and indexer URLs for this network; an empty field means the preset.
+    /// A new indexer clears this account's sync state and resyncs, as in the extension,
+    /// because a different indexer can disagree about history.
+    func saveEndpoints(nodeUrl: String, indexerUrl: String) async {
+        var restart = false
+        await perform {
+            let node = nodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let indexer = indexerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            for url in [node, indexer] where !url.isEmpty {
+                guard let parsed = URL(string: url), ["http", "https", "ws", "wss"].contains(parsed.scheme?.lowercased() ?? ""),
+                      parsed.host != nil else {
+                    throw EndpointError.invalid(url)
+                }
+            }
+            let before = try await endpoints()
+            var all = Self.savedEndpoints()
+            var entry: [String: String] = [:]
+            if !node.isEmpty { entry["nodeUrl"] = node }
+            if !indexer.isEmpty { entry["indexerUrl"] = indexer }
+            all[network] = entry.isEmpty ? nil : entry
+            UserDefaults.standard.set(all, forKey: Self.endpointsKey)
+            try await engine!.setEndpoints(all, network: network)
+            let after = try await endpoints()
+            DebugLog.write("endpoints on \(network): node \(after.nodeUrl), indexer \(after.indexerUrl)")
+            guard phase == .unlocked else { return }
+            if after.indexerUrl != before.indexerUrl {
+                balances = nil
+                status = "Indexer changed — clearing sync data…"
+                try await engine!.run("clearCache", [activeName, network])
+                restart = true
+            } else if after.nodeUrl != before.nodeUrl {
+                // The relay is dialled when sync starts, so restart it on the new node.
+                try await engine!.run("stopSync")
+                restart = true
+            }
+        }
+        if restart { startSync() }
+    }
+
+    // MARK: Repair
+
+    /// Rescans this account's shielded coins; DUST is kept, so it is quicker than a resync.
+    /// The worker's rebuild restarts sync before it answers, so this does not hold `busy`.
+    func rebuildShielded() async {
+        guard phase == .unlocked else { return }
+        DebugLog.write("rebuild shielded on \(network)")
+        let name = activeName, net = network
+        unattended("rebuild shielded") { engine in
+            let result = try await engine.call("rebuildShielded", [name, net], as: Rebuild.self)
+            if !result.started { self.notice = "A transaction is in progress. Try again once it settles." }
+        }
+    }
+
+    /// Rescans this account's DUST records; spends nothing, but can take up to an hour.
+    func rebuildDust() async {
+        guard phase == .unlocked else { return }
+        DebugLog.write("rebuild DUST on \(network)")
+        let name = activeName, net = network
+        unattended("rebuild DUST") { engine in
+            let result = try await engine.call("rebuildDust", [name, net], as: Rebuild.self)
+            if !result.started { self.notice = "A transaction is in progress. Try again once it settles." }
+        }
+    }
+
+    /// Dials the node again now instead of waiting for the next retry.
+    func retryRelay() async {
+        await perform {
+            relay = try await engine!.call("relayRetry", as: RelayState.self)
+        }
+    }
+
+    /// Clears the active account's cached sync state on this network and syncs from the
+    /// start of the chain (the extension's "Clear cache and resync").
+    func resync() async {
+        guard phase == .unlocked else { return }
+        let net = network
+        await perform {
+            balances = nil
+            status = "Clearing cache…"
+            DebugLog.write("resync from scratch on \(net)")
+            // Stops the running sync first (bounded wait), even one stuck restoring its cache.
+            try await engine!.run("resetCache", [activeName, net])
+            DebugLog.write("cache cleared on \(net)")
+        }
+        startSync()
     }
 
     /// The active account's recovery phrase, after Face ID or the passcode.
     func recoveryPhrase() async throws -> String {
         let passphrase = try await Vault.passphrase(for: activeName, reason: "Show your recovery phrase")
         return try await engine!.call("exportPhrase", [activeName, passphrase, network], as: ExportedPhrase.self).value
+    }
+
+    /// The active account's hex seed (for a phrase account, the seed its phrase derives).
+    func hexSeed() async throws -> String {
+        let passphrase = try await Vault.passphrase(for: activeName, reason: "Show your hex seed")
+        return try await engine!.call("exportPhrase", [activeName, passphrase, network, "seed"], as: ExportedPhrase.self).value
+    }
+
+    // MARK: Developer mode
+
+    /// Shows value-bearing networks (mainnet) and endpoint detail, as the extension's setting does.
+    @Published var developerMode = UserDefaults.standard.bool(forKey: "developerMode") {
+        didSet { UserDefaults.standard.set(developerMode, forKey: "developerMode") }
+    }
+
+    /// Networks to offer: value-bearing ones only in developer mode, plus the current one.
+    var selectableNetworks: [String] {
+        mothNetworks.filter { !valueBearingNetworks.contains($0) || developerMode || $0 == network }
+    }
+
+    // MARK: Diagnostics and status
+
+    /// This account's NIGHT coins (engine `nightCoins`).
+    func nightCoins() async throws -> [NightCoin] {
+        try await engine!.call("nightCoins", [activeName, network], as: [NightCoin].self)
+    }
+
+    func preseedStatus() async throws -> PreseedStatus {
+        try await engine!.call("preseedStatus", [network], as: PreseedStatus.self)
+    }
+
+    func preseedWarm() async {
+        await perform { _ = try await engine!.call("preseedWarm", [network], as: Rebuild.self) }
+    }
+
+    func protocolStatus() async throws -> ProtocolStatus? {
+        try await engine!.call("protocolStatus", as: ProtocolStatus?.self)
+    }
+
+    /// Request counts by host and recent failures, as pretty-printed JSON for the diagnostics view.
+    func requestStats() async throws -> String {
+        try await engine!.call("requestStatsJson", as: String.self)
+    }
+
+    func resetRequestStats() async {
+        try? await engine?.run("requestStatsReset")
     }
 
     // MARK: Security options
@@ -326,8 +546,8 @@ final class WalletModel: ObservableObject {
             noteActivity()
             watchIdle()
             status = "Starting sync…"
-            try await engine!.run("sync", [activeName, network])
         }
+        if phase == .unlocked { startSync() }
     }
 
     func lock() async {
@@ -365,7 +585,14 @@ final class WalletModel: ObservableObject {
     func estimateFee(_ transfers: [Transfer]) async throws -> String {
         busy = true
         defer { busy = false }
-        return try await engine!.call("estimateFee", [activeName, network, transfers.map(\.json)], as: Fee.self).fee
+        let result = try await engine!.call("estimateFee", [activeName, network, transfers.map(\.json)], as: Fee.self)
+        // The worker answers {fee: null, reason: "in-flight"} while another transaction holds the coins.
+        guard let fee = result.fee else {
+            throw EndpointError.feeUnavailable(result.reason == "in-flight"
+                ? "Another transaction is still in progress. Try again once it settles."
+                : "The fee can't be estimated right now. Try again shortly.")
+        }
+        return fee
     }
 
     /// Sends all `transfers` in one transaction.
@@ -422,11 +649,26 @@ final class WalletModel: ObservableObject {
 
     static let blockfrostKey = "cardano-blockfrost-project-id"
 
-    var blockfrostProjectId: String? { Vault.secret(Self.blockfrostKey) }
+    /// One project ID per Cardano network, as in the extension. Blockfrost IDs are network-bound,
+    /// so preview and preprod accounts each need their own.
+    private var blockfrostKeyForNetwork: String { "\(Self.blockfrostKey).\(cardanoNetwork)" }
+
+    /// This account's Cardano network's project ID. The single ID older builds stored is used
+    /// when it is for this network, so upgrading loses nothing.
+    var blockfrostProjectId: String? {
+        if let id = Vault.secret(blockfrostKeyForNetwork) { return id }
+        guard let legacy = Vault.secret(Self.blockfrostKey), legacy.hasPrefix(cardanoNetwork) else { return nil }
+        return legacy
+    }
 
     func setBlockfrostProjectId(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { Vault.removeSecret(Self.blockfrostKey) } else { Vault.setSecret(trimmed, for: Self.blockfrostKey) }
+        if trimmed.isEmpty {
+            Vault.removeSecret(blockfrostKeyForNetwork)
+            if Vault.secret(Self.blockfrostKey)?.hasPrefix(cardanoNetwork) == true { Vault.removeSecret(Self.blockfrostKey) }
+        } else {
+            Vault.setSecret(trimmed, for: blockfrostKeyForNetwork)
+        }
         objectWillChange.send()
     }
 
@@ -579,13 +821,23 @@ final class WalletModel: ObservableObject {
         case .syncMessage(let message):
             // moth prefixes progress lines with ○/●; the status line doesn't need them.
             let line = message.trimmingCharacters(in: CharacterSet(charactersIn: "○● "))
-            if !line.hasPrefix("syncing") { DebugLog.write("sync \(line)") }
+            // Progress lines arrive many times a second; one a minute is enough to tell a slow
+            // sync from a stalled one in the log.
+            if !line.hasPrefix("syncing") {
+                DebugLog.write("sync \(line)")
+            } else if Date().timeIntervalSince(lastProgressLogged) >= 60 {
+                lastProgressLogged = Date()
+                DebugLog.write("sync \(line)")
+            }
             status = line
         case .txStage(let stage):
             DebugLog.write("tx stage \(stage)")
             status = stage
         case .approval(let request):
             approvals.append(request)
+        case .relayState(let state):
+            if state.status != relay?.status { DebugLog.write("relay \(state.status) \(state.reason ?? "") attempts=\(state.attempts)") }
+            relay = state
         case .workerError(let message):
             DebugLog.write("worker \(message)")
             error = message
@@ -642,7 +894,64 @@ private struct Created: Decodable {
     let name: String
     let mnemonic: String
 }
-private struct Fee: Decodable { let fee: String }
+private struct Fee: Decodable { let fee: String?; let reason: String? }
+private struct Rebuild: Decodable { let started: Bool }
+
+/// The node and indexer URLs a network uses (engine `endpoints`).
+struct Endpoints: Decodable {
+    struct Defaults: Decodable { let nodeUrl: String; let indexerUrl: String }
+    let defaults: Defaults
+    let nodeUrl: String
+    let indexerUrl: String
+}
+
+enum EndpointError: LocalizedError {
+    case invalid(String)
+    case feeUnavailable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalid(let url): return "\(url) isn't a valid http(s) or ws(s) URL."
+        case .feeUnavailable(let message): return message
+        }
+    }
+}
+/// One NIGHT coin (engine `nightCoins`, the extension's NightCoinRow).
+struct NightCoin: Decodable {
+    let valueStars: String
+    let registered: Bool
+    let booked: Bool
+    /// When the coin arrived, epoch ms.
+    let ctimeMs: Double?
+
+    var state: String { registered ? "Registered" : booked ? "In a pending transaction" : "Not registered" }
+}
+
+/// A network's pre-seed reference (engine `preseedStatus`).
+struct PreseedStatus: Decodable {
+    let ready: Bool
+    let height: Int?
+    let bundled: Bool
+    let building: Bool
+    let applied: Int
+    let total: Int
+}
+
+/// Where the wallets stand on the protocol version line (engine `protocolStatus`).
+struct ProtocolStatus: Decodable {
+    struct Phase: Decodable {
+        let kind: String
+        let from: Int?
+        let to: Int?
+        let behind: [String]?
+    }
+    struct Wallets: Decodable { let shielded: Int; let unshielded: Int; let dust: Int }
+    let version: Int
+    let ledger: String
+    let phase: Phase
+    let wallets: Wallets
+}
+
 private struct CardanoAddress: Decodable { let address: String }
 private struct ExportedPhrase: Decodable { let kind: String; let value: String }
 private struct Sent: Decodable { let txHash: String }

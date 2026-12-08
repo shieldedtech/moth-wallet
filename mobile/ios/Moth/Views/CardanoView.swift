@@ -51,11 +51,11 @@ struct CardanoView: View {
                 Section {
                     if status.registered {
                         Button("Send DUST to this account instead") { confirmingUpdate = true }
-                            .disabled(receiver == nil || receiver?.dustAddress == status.registeredDustAddress)
+                            .disabled(receiver == nil || receiver?.isIncomplete == true || receiver?.dustAddress == status.registeredDustAddress)
                         Button("Deregister", role: .destructive) { confirming = false }
                     } else {
                         Button("Register for DUST") { confirming = true }
-                            .disabled(status.cnight == "0")
+                            .disabled(status.cnight == "0" || receiver?.isIncomplete == true)
                     }
                 }
                 if let submitted {
@@ -86,7 +86,9 @@ struct CardanoView: View {
         }
 
         .refreshable { await load() }
-        .task { await load() }
+        // Reloads when the account or network changes: a status read on one network must
+        // never stand beside buttons that act on another.
+        .task(id: "\(model.activeName)/\(model.network)") { status = nil; await load() }
         .disabled(model.busy)
     }
 
@@ -125,6 +127,7 @@ struct CardanoView: View {
             await load()
         } catch {
             model.error = error.localizedDescription
+            await load()
         }
     }
 
@@ -135,6 +138,8 @@ struct CardanoView: View {
             await load()
         } catch {
             model.error = error.localizedDescription
+            // The chain may have moved since the status was read; show what it says now.
+            await load()
         }
     }
 }
