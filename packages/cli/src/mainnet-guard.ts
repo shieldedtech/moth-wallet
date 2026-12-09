@@ -45,14 +45,12 @@ export function refuseMainnet(): never {
 }
 
 /**
- * LOCAL OVERRIDE — not upstream. Set MOTH_ALLOW_MAINNET=1 to downgrade the
- * refusal to a warning for one process.
+ * MOTH_ALLOW_MAINNET=1 downgrades the refusal to a warning for one process: the
+ * CLI's counterpart of the extension's and the iOS app's developer-mode opt-in.
  *
- * Deliberately opt-in per invocation rather than deleting the guard: every
- * other moth command on this machine keeps the original refusal, and anything
- * that reaches mainnet has to say so out loud in its own environment. The
- * banner still prints, because the warning it carries is still true — moth is
- * the reference wallet and this is real money.
+ * Opt-in per invocation rather than a stored setting: every other moth command
+ * keeps the refusal, and anything that reaches mainnet has to say so in its own
+ * environment. The banner still prints, because its warning is still true.
  */
 function mainnetAllowed(): boolean {
   return process.env.MOTH_ALLOW_MAINNET === '1';
