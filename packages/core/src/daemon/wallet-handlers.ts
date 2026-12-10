@@ -10,6 +10,7 @@
 import {resolve as resolvePath} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {Buffer} from 'node:buffer';
+import type {KeyMaterialProvider} from '@midnight-ntwrk/midnight-js/types';
 import {ProtocolVersionMismatchError, WireFormatError} from '@midnightntwrk/wallet-sdk';
 import type {WalletFacade} from '@midnightntwrk/wallet-sdk/facade';
 
@@ -19,6 +20,7 @@ import type {RpcHandler, ConnectionContext} from './server.js';
 import type {AuditLog, AuditDecision} from './audit-log.js';
 import {
   parseProveTransactionParams,
+  parseProveWitnessParams,
   parseSubmitTransactionParams,
   parseTransferTokensParams,
   PROVE_TTL_DEFAULT_MINUTES,
@@ -51,6 +53,8 @@ import type {
   DaemonInsertVerifierKeyResult,
   DaemonInsertVerifierKeysBatchResult,
   DaemonProveTransactionResult,
+  DaemonProveWitnessParams,
+  DaemonProveWitnessResult,
   DaemonSubmitTransactionResult,
   DaemonTransferTokensResult,
 } from './wallet-rpc-types.js';
@@ -78,10 +82,11 @@ import {formatAda as formatAdaAmount, formatCnight as formatCnightAmount} from '
 import type {CardanoSession} from '../cardano/session.js';
 import {parseArgs, toPositionalArgs} from '../contract/args-parser.js';
 import {resolveInitialPrivateState} from '../contract/initial-private-state.js';
+import {createAttestedProvingProvider, ensureProverReady} from '../proof/provider.js';
 import {clearSyncCache} from '../sync/wallet-sync.js';
 import {NIGHT_DENOMINATION, formatBalance} from '../wallet/balance-format.js';
 import type {SyncedWallet, WalletBalances} from '../sync/wallet-sync.js';
-import type {NetworkConfig} from '../types/network.js';
+import {attestedServerProver, type NetworkConfig} from '../types/network.js';
 import type {TransactionResult} from '../types/transaction.js';
 import type {DerivedKeys} from '../types/wallet.js';
 
@@ -1134,6 +1139,52 @@ export function buildWalletHandlers(deps: WalletHandlerDeps): Record<string, Rpc
         }),
       );
     },
+
+    // ─────────────────────────────────────────────────────────────────
+    // proveWitness
+    //
+    // A transfer is many circuits. This verb does not build one and does
+    // not ask for a confirmation: the caller already holds the witness.
+    // It only runs the certificate check a browser cannot see.
+    // ─────────────────────────────────────────────────────────────────
+
+    proveWitness: (rawParams: unknown, ctx: ConnectionContext): Promise<DaemonProveWitnessResult> => {
+      return wrap('proveWitness', async () => {
+        const params = parseProveWitnessParams(rawParams);
+        const summary = `Local bridge asked for a check of proof server ${params.url}`;
+        const details = [`kind ${params.kind}`, `ledger ${params.ledger}`];
+        const connTags = {transport: ctx.remote, apiKeyId: ctx.apiKeyId, connId: ctx.id};
+        try {
+          const result = await executeProveWitness(params);
+          auditLog?.recordRpc({
+            wallet: walletName,
+            network: network.id,
+            verb: 'proveWitness',
+            summary,
+            details,
+            decision: 'auto-approve',
+            ...connTags,
+          });
+          return result;
+        } catch (err) {
+          const isDaemonErr = err instanceof DaemonProtocolError;
+          auditLog?.recordRpc({
+            wallet: walletName,
+            network: network.id,
+            verb: 'proveWitness',
+            summary,
+            details,
+            decision: 'auto-approve',
+            error: {
+              code: isDaemonErr ? err.code : 'INTERNAL_ERROR',
+              message: err instanceof Error ? err.message : String(err),
+            },
+            ...connTags,
+          });
+          throw err;
+        }
+      });
+    },
   };
 
   // Scope annotations. `getState` is the only read-class verb today;
@@ -1144,6 +1195,48 @@ export function buildWalletHandlers(deps: WalletHandlerDeps): Record<string, Rpc
   handlers.getState.scope = 'read';
 
   return handlers;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  return Uint8Array.from(Buffer.from(hex, 'hex'));
+}
+
+/** Contract keys omitted from the request are empty bytes. */
+function keysFromWitness(material: DaemonProveWitnessParams['keyMaterial']): KeyMaterialProvider {
+  const decode = (hex: string | undefined) => (hex === undefined ? new Uint8Array() : hexToBytes(hex));
+  const ir = decode(material?.irHex);
+  const proverKey = decode(material?.proverKeyHex);
+  const verifierKey = decode(material?.verifierKeyHex);
+  return {
+    getZKIR: async () => ir,
+    getProverKey: async () => proverKey,
+    getVerifierKey: async () => verifierKey,
+  };
+}
+
+async function executeProveWitness(params: DaemonProveWitnessParams): Promise<DaemonProveWitnessResult> {
+  const prover = attestedServerProver(params.url, params.attestation);
+  if (params.op === 'ready') {
+    await ensureProverReady(prover);
+    return {op: 'ready'};
+  }
+  const provider = createAttestedProvingProvider(prover, {
+    kind: params.kind,
+    ledger: params.ledger,
+    ...(params.kind === 'contract' ? {keyMaterial: keysFromWitness(params.keyMaterial)} : {}),
+  });
+  const preimage = hexToBytes(params.preimageHex ?? '');
+  const keyLocation = params.keyLocation ?? '';
+  if (params.op === 'check') {
+    const check = await provider.check(preimage, keyLocation);
+    return {
+      op: 'check',
+      check: check.map((value: bigint | undefined) => (value === undefined ? null : value.toString())),
+    };
+  }
+  const overwrite = params.overwriteBindingInput === undefined ? undefined : BigInt(params.overwriteBindingInput);
+  const proof = await provider.prove(preimage, keyLocation, overwrite);
+  return {op: 'prove', proofHex: Buffer.from(proof).toString('hex')};
 }
 
 function serializeBigintRecord(r: Record<string, bigint>): Record<string, string> {

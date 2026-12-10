@@ -32,7 +32,7 @@ import {
 import {Effect} from 'effect';
 import {WasmProver} from '@midnightntwrk/wallet-sdk/prover-client/effect';
 import {ProofError} from '../types/errors.js';
-import {isLoopbackProofServer, type ProverConfig} from '../types/network.js';
+import {isLoopbackProofServer, type ProofServerAttestation, type ProverConfig} from '../types/network.js';
 import {
   boundProvingProvider,
   contractCircuitPayloads,
@@ -212,12 +212,51 @@ export function setAttestedChannelFactory(
   attestedChannelFactory = factory;
 }
 
+/** Circuit keys a browser cannot post itself, carried to the local daemon instead. */
+export interface RemoteProofKeyMaterial {
+  readonly ir?: Uint8Array;
+  readonly proverKey?: Uint8Array;
+  readonly verifierKey?: Uint8Array;
+}
+
+/**
+ * One proving operation the browser asks the local daemon to run.
+ * The witness leaves this process only inside this request, and only for that daemon.
+ */
+export interface RemoteProofRequest {
+  readonly op: 'ready' | 'check' | 'prove';
+  readonly url: string;
+  readonly attestation: ProofServerAttestation;
+  readonly kind: 'wallet' | 'contract';
+  readonly ledger: 'v8' | 'v9';
+  readonly preimage?: Uint8Array;
+  readonly keyLocation?: string;
+  readonly overwriteBindingInput?: bigint;
+  readonly keyMaterial?: RemoteProofKeyMaterial;
+}
+
+export interface RemoteProofResult {
+  readonly check?: readonly (bigint | undefined)[];
+  readonly proof?: Uint8Array;
+}
+
+/** Installed by a host that can reach the local daemon. `null` means the witness stays here. */
+export type RemoteProofBridge = (request: RemoteProofRequest) => Promise<RemoteProofResult>;
+
+let remoteProofBridge: RemoteProofBridge | null = null;
+
+export function setRemoteProofBridge(bridge: RemoteProofBridge | null): void {
+  remoteProofBridge = bridge;
+}
+
 /**
  * `plain` is the loopback proof server, which has no quote to check.
- * `attested` has a stored pin. Any other remote server throws before a witness
- * can be posted.
+ * `attested` is a pinned https server checked in this Node process.
+ * `bridge` is that same server when this process cannot see the peer certificate
+ * and a local daemon bridge is installed. Any other remote server throws before
+ * a witness can be posted.
  */
-function serverTransport(config: ServerProverConfig): 'plain' | 'attested' {
+function serverTransport(config: ServerProverConfig): 'plain' | 'attested' | 'bridge' {
   if (config.attestation) {
     let protocol: string;
     try {
@@ -230,17 +269,92 @@ function serverTransport(config: ServerProverConfig): 'plain' | 'attested' {
         `Attested proof server URL "${config.url}" must use https so the witness is sent on the pinned channel.`,
       );
     }
-    if (typeof process === 'undefined' || !process.versions?.node) {
-      throw new ProofError(
-        `Checking the proof server at ${config.url} needs the Node wallet (CLI, TUI, or daemon).`,
-      );
-    }
-    return 'attested';
+    if (typeof process !== 'undefined' && process.versions?.node) return 'attested';
+    if (remoteProofBridge) return 'bridge';
+    throw new ProofError(
+      `Checking the proof server at ${config.url} needs the Node wallet (CLI, TUI, or daemon).`,
+    );
   }
   if (isLoopbackProofServer(config.url)) return 'plain';
   throw new ProofError(
     `Proof server ${config.url} has no measurement pin, so the witness stays in this process.`,
   );
+}
+
+function requireAttestation(config: ServerProverConfig): ProofServerAttestation {
+  if (!config.attestation) {
+    throw new ProofError(`Proof server ${config.url} has no measurement pin, so the witness stays in this process.`);
+  }
+  return config.attestation;
+}
+
+function installedBridge(url: string): RemoteProofBridge {
+  if (!remoteProofBridge) {
+    throw new ProofError(`Checking the proof server at ${url} needs the Node wallet (CLI, TUI, or daemon).`);
+  }
+  return remoteProofBridge;
+}
+
+/** Keys the ledger would have put in the proof-server body. A miss leaves them out of the bridge request. */
+async function contractKeyMaterial(
+  keys: KeyMaterialProvider,
+  keyLocation: string,
+  op: 'check' | 'prove',
+): Promise<RemoteProofKeyMaterial | undefined> {
+  try {
+    if (op === 'check') return {ir: await keys.getZKIR(keyLocation)};
+    const [ir, proverKey, verifierKey] = await Promise.all([
+      keys.getZKIR(keyLocation),
+      keys.getProverKey(keyLocation),
+      keys.getVerifierKey(keyLocation),
+    ]);
+    return {ir, proverKey, verifierKey};
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Proving provider that forwards the preimage to the installed bridge.
+ * It never opens a socket and never posts the witness itself.
+ */
+function bridgeProvingProvider(
+  config: ServerProverConfig,
+  options: {readonly kind: 'wallet' | 'contract'; readonly ledger: 'v8' | 'v9'; readonly keyMaterial?: KeyMaterialProvider},
+): ledger.ProvingProvider {
+  const attestation = requireAttestation(config);
+  const call = async (
+    op: 'check' | 'prove',
+    preimage: Uint8Array,
+    keyLocation: string,
+    overwriteBindingInput?: bigint,
+  ): Promise<RemoteProofResult> => {
+    const keyMaterial = options.kind === 'contract' && options.keyMaterial
+      ? await contractKeyMaterial(options.keyMaterial, keyLocation, op)
+      : undefined;
+    return installedBridge(config.url)({
+      op,
+      url: config.url,
+      attestation,
+      kind: options.kind,
+      ledger: options.ledger,
+      preimage,
+      keyLocation,
+      ...(overwriteBindingInput !== undefined ? {overwriteBindingInput} : {}),
+      ...(keyMaterial ? {keyMaterial} : {}),
+    });
+  };
+  return {
+    async check(preimage: Uint8Array, keyLocation: string) {
+      const result = await call('check', preimage, keyLocation);
+      return result.check ? [...result.check] : [];
+    },
+    async prove(preimage: Uint8Array, keyLocation: string, overwriteBindingInput?: bigint) {
+      const result = await call('prove', preimage, keyLocation, overwriteBindingInput);
+      if (!result.proof) throw new ProofError(`Proof server ${config.url} returned no proof.`);
+      return result.proof;
+    },
+  };
 }
 
 async function openAttestedChannel(config: ServerProverConfig): Promise<AttestedChannel> {
@@ -267,8 +381,14 @@ export function createProvingProvider(
   keyMaterialProvider: KeyMaterialProvider,
 ): ledger.ProvingProvider {
   if (config.type === 'server') {
-    if (serverTransport(config) === 'attested') {
+    const transport = serverTransport(config);
+    if (transport === 'attested') {
       return attestedProvingProvider(config, contractCircuitPayloads(keyMaterialProvider));
+    }
+    // The browser cannot see the peer certificate. The bridge carries the witness
+    // to the local daemon, which posts it only after the pin matches.
+    if (transport === 'bridge') {
+      return bridgeProvingProvider(config, {kind: 'contract', ledger: 'v8', keyMaterial: keyMaterialProvider});
     }
     // A client per key location, since each answers its circuit from that location's keys.
     const clients = new Map<string, ledger.ProvingProvider>();
@@ -341,6 +461,30 @@ const ledgerV9Payloads: ProofPayloadLedger = {
   parseCheckResult: (result) => ledgerV9.parseCheckResult(result),
 };
 
+const emptyKeyMaterial: KeyMaterialProvider = {
+  getZKIR: async () => new Uint8Array(),
+  getProverKey: async () => new Uint8Array(),
+  getVerifierKey: async () => new Uint8Array(),
+};
+
+/**
+ * The Node-side prover the daemon runs for a witness the browser already built.
+ * This process is Node, so the pinned session runs here.
+ * Contract keys that the request omitted become empty bytes.
+ */
+export function createAttestedProvingProvider(
+  config: ServerProverConfig,
+  options: {readonly kind: 'wallet' | 'contract'; readonly ledger: 'v8' | 'v9'; readonly keyMaterial?: KeyMaterialProvider},
+): ledger.ProvingProvider {
+  const payloadsApi = options.ledger === 'v9' ? ledgerV9Payloads : undefined;
+  const payloads = options.kind === 'wallet'
+    ? walletCircuitPayloads(payloadsApi)
+    : contractCircuitPayloads(options.keyMaterial ?? emptyKeyMaterial, payloadsApi);
+  return options.ledger === 'v9'
+    ? boundProvingProvider(() => openAttestedChannel(config), payloads, ledgerV9Payloads)
+    : boundProvingProvider(() => openAttestedChannel(config), payloads);
+}
+
 /**
  * Build the Midnight.js proof provider for contracts of both ledger eras. In process, each
  * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for compactc 0.36.
@@ -353,18 +497,26 @@ export function createProofProvider(
   kit: ProofProviderKit = ownProofProviderKit,
 ): ProofProvider {
   if (config.type === 'server') {
-    if (serverTransport(config) === 'attested') {
+    const transport = serverTransport(config);
+    if (transport === 'attested' || transport === 'bridge') {
       const keys = keysFromZkConfig(zkConfigProvider, kit);
       const material = keyMaterialFrom(keys);
-      const v8 = attestedProvingProvider(config, contractCircuitPayloads(material));
-      const v9 = {
-        ...boundProvingProvider(
-          () => openAttestedChannel(config),
-          contractCircuitPayloads(material, ledgerV9Payloads),
-          ledgerV9Payloads,
-        ),
-        lookupKey: (keyLocation: string) => keys.lookup(keyLocation),
-      };
+      const v8 = transport === 'attested'
+        ? attestedProvingProvider(config, contractCircuitPayloads(material))
+        : bridgeProvingProvider(config, {kind: 'contract', ledger: 'v8', keyMaterial: material});
+      const v9 = transport === 'attested'
+        ? {
+            ...boundProvingProvider(
+              () => openAttestedChannel(config),
+              contractCircuitPayloads(material, ledgerV9Payloads),
+              ledgerV9Payloads,
+            ),
+            lookupKey: (keyLocation: string) => keys.lookup(keyLocation),
+          }
+        : {
+            ...bridgeProvingProvider(config, {kind: 'contract', ledger: 'v9', keyMaterial: material}),
+            lookupKey: (keyLocation: string) => keys.lookup(keyLocation),
+          };
       return kit.createProofProviderFromProvingProviders({v8, v9});
     }
     return kit.httpClientProofProvider({url: config.url, zkConfigProvider});
@@ -383,17 +535,12 @@ function orThrow<R>(either: EitherLike<R>): R {
   return either.right;
 }
 
-/**
- * A remote proof server, proved per ledger version on the pinned channel.
- * Loopback keeps the SDK's own server client, which frames each version itself.
- */
-function attestedWalletProvingService(config: ServerProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
-  const v8Provider = attestedProvingProvider(config, walletCircuitPayloads());
-  const v9Keys = sdkKeyMaterial('v9');
-  const v9Provider = {
-    ...boundProvingProvider(() => openAttestedChannel(config), walletCircuitPayloads(ledgerV9Payloads), ledgerV9Payloads),
-    lookupKey: (keyLocation: string) => v9Keys.lookupKey(keyLocation),
-  };
+/** One proving backend per ledger epoch, shared by the attested session and the local bridge. */
+function walletServiceFromProviders(
+  v8Provider: ledger.ProvingProvider,
+  v9Provider: ledger.ProvingProvider & Pick<WasmKeyMaterialProvider, 'lookupKey'>,
+  forks: ProtocolVersion.ForkSchedule,
+): WalletProvingService {
   const v8Epoch = ProtocolVersion.epochOf(ProtocolVersion.MinSupportedVersion, forks.v9);
   const v9Epoch = ProtocolVersion.epochOf(forks.v9, forks.v9);
   const services = orThrow(
@@ -416,13 +563,40 @@ function attestedWalletProvingService(config: ServerProverConfig, forks: Protoco
 }
 
 /**
+ * A remote proof server, proved per ledger version on the pinned channel.
+ * Loopback keeps the SDK's own server client, which frames each version itself.
+ */
+function attestedWalletProvingService(config: ServerProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
+  const v8Provider = attestedProvingProvider(config, walletCircuitPayloads());
+  const v9Keys = sdkKeyMaterial('v9');
+  const v9Provider = {
+    ...boundProvingProvider(() => openAttestedChannel(config), walletCircuitPayloads(ledgerV9Payloads), ledgerV9Payloads),
+    lookupKey: (keyLocation: string) => v9Keys.lookupKey(keyLocation),
+  };
+  return walletServiceFromProviders(v8Provider, v9Provider, forks);
+}
+
+/** Same routing as the attested wallet service, but each provider asks the local daemon. */
+function bridgeWalletProvingService(config: ServerProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
+  const v8Provider = bridgeProvingProvider(config, {kind: 'wallet', ledger: 'v8'});
+  const v9Keys = sdkKeyMaterial('v9');
+  const v9Provider = {
+    ...bridgeProvingProvider(config, {kind: 'wallet', ledger: 'v9'}),
+    lookupKey: (keyLocation: string) => v9Keys.lookupKey(keyLocation),
+  };
+  return walletServiceFromProviders(v8Provider, v9Provider, forks);
+}
+
+/**
  * Build the wallet facade's proving service, with a backend per ledger version.
  * A transaction is proved by the backend for the ledger version that authored
  * its bytes, and the boundary between the two is the chain's fork schedule.
  */
 export function createWalletProvingService(config: ProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
   if (config.type === 'server') {
-    if (serverTransport(config) === 'attested') return attestedWalletProvingService(config, forks);
+    const transport = serverTransport(config);
+    if (transport === 'attested') return attestedWalletProvingService(config, forks);
+    if (transport === 'bridge') return bridgeWalletProvingService(config, forks);
     // One proof server under every key: the SDK drives it with each ledger
     // version on its own side of the fork.
     return orThrow(makeDefaultVersionedProvingService({provingServerUrl: new URL(config.url)}, forks));
@@ -510,8 +684,19 @@ function onlyFrom<TProven extends AnyVersionUnboundTransaction, TUnproven extend
 /** Proof servers need a preflight; local WASM proving has no remote health check. */
 export async function ensureProverReady(config: ProverConfig): Promise<void> {
   if (config.type !== 'server') return;
-  if (serverTransport(config) === 'attested') {
+  const transport = serverTransport(config);
+  if (transport === 'attested') {
     await (await openAttestedChannel(config)).ready();
+    return;
+  }
+  if (transport === 'bridge') {
+    await installedBridge(config.url)({
+      op: 'ready',
+      url: config.url,
+      attestation: requireAttestation(config),
+      kind: 'wallet',
+      ledger: 'v9',
+    });
     return;
   }
   await new ProofClient(config.url).ensureReady();

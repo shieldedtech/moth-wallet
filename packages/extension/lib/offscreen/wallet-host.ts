@@ -94,6 +94,11 @@ import type {
 } from './messaging';
 import type { DustNotYet } from '../messaging/protocol';
 import type { HostEvent, HostEventData } from './worker-rpc';
+import { installRemoteProofBridge } from './remote-proof-bridge';
+
+// A pinned remote proof server is checked by the local daemon. Loopback and
+// WASM stay in this worker and never call the bridge.
+installRemoteProofBridge();
 
 const SYNC_WAIT_MS = 60_000;
 

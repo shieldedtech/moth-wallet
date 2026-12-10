@@ -1,0 +1,7 @@
+{
+  "name": "tech.shielded.moth",
+  "description": "Moth wallet local proof bridge",
+  "path": "/ABSOLUTE/PATH/TO/moth-bridge",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://EXTENSION_ID/"]
+}

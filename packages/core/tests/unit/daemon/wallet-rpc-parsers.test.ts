@@ -3,6 +3,7 @@ import {
   parseCardanoRegisterParams,
   parseCardanoUpdateParams,
   parseProveTransactionParams,
+  parseProveWitnessParams,
   PROVE_TTL_MAX_MINUTES,
   PROVE_TTL_MIN_MINUTES,
 } from '../../../src/daemon/wallet-rpc-parsers.js';
@@ -70,6 +71,69 @@ describe('parseProveTransactionParams', () => {
       expect(err).toBeInstanceOf(DaemonProtocolError);
       expect((err as DaemonProtocolError).code).toBe('INVALID_PARAMS');
     }
+  });
+});
+
+describe('parseProveWitnessParams', () => {
+  const attestation = {
+    attestationHost: 'attestation.example',
+    pin: {
+      launchMeasurement: 'aa',
+      imageId: 'bb',
+      microcodeSvn: 1,
+      snpfwSvn: 2,
+      pcrs: {0: '00', 1: '01', 2: '02', 3: '03', 4: '04'},
+      applicationDiskRoothash: 'cc',
+    },
+  };
+  const valid = {
+    op: 'prove' as const,
+    url: 'https://proof.example',
+    attestation,
+    kind: 'contract' as const,
+    ledger: 'v8' as const,
+    preimageHex: '0102',
+    keyLocation: 'circuit',
+    keyMaterial: {irHex: 'ab'},
+  };
+
+  it('accepts a valid proveWitness payload', () => {
+    const out = parseProveWitnessParams(valid);
+    expect(out.op).toBe('prove');
+    expect(out.url).toBe(valid.url);
+    expect(out.kind).toBe('contract');
+    expect(out.ledger).toBe('v8');
+    expect(out.preimageHex).toBe('0102');
+    expect(out.attestation.attestationHost).toBe('attestation.example');
+    expect(out.attestation.pin.launchMeasurement).toBe('aa');
+    expect(out.keyMaterial?.irHex).toBe('ab');
+  });
+
+  it('rejects a missing pin', () => {
+    expect(() => parseProveWitnessParams({
+      ...valid,
+      attestation: {attestationHost: 'attestation.example'},
+    })).toThrow(DaemonProtocolError);
+    try {
+      parseProveWitnessParams({...valid, attestation: {attestationHost: 'attestation.example'}});
+    } catch (err) {
+      expect((err as DaemonProtocolError).code).toBe('INVALID_PARAMS');
+    }
+  });
+
+  it('rejects odd-length hex', () => {
+    expect(() => parseProveWitnessParams({...valid, preimageHex: 'abc'})).toThrow(/even-length hex/);
+  });
+
+  it('rejects check without a preimage', () => {
+    expect(() => parseProveWitnessParams({...valid, op: 'check', preimageHex: undefined})).toThrow(/preimageHex/);
+  });
+
+  it('rejects circuit keys that exceed the native-messaging budget', () => {
+    expect(() => parseProveWitnessParams({
+      ...valid,
+      keyMaterial: {proverKeyHex: 'aa'.repeat(400_001)},
+    })).toThrow(/too large for the local bridge/);
   });
 });
 
