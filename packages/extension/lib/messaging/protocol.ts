@@ -4,6 +4,7 @@
 
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { WalletInfo, TxStage, ProverConfig } from '@shieldedtech/moth-browser';
+import type { ProofServerAttestation } from '@shieldedtech/moth-wallet/types/network';
 import type { SerializedConnectorError } from '../connector/errors';
 import type { PendingApproval } from '../background/approvals';
 import type { OriginGrant } from '../background/permissions';
@@ -600,6 +601,23 @@ interface ProtocolMap {
    *  the wallet SDK reports it (read-only, for Settings); null while locked or
    *  before a sync session is up. */
   networkProtocolGet(): ProtocolStatusDTO | null;
+
+  /**
+   * Ask the local Moth daemon to check or prove a witness the extension already
+   * built. The service worker forwards this over Chrome native messaging. It
+   * does not post the bytes to the remote proof server itself.
+   */
+  daemonProveWitness(data: {
+    op: 'ready' | 'check' | 'prove';
+    url: string;
+    attestation: ProofServerAttestation;
+    kind: 'wallet' | 'contract';
+    ledger: 'v8' | 'v9';
+    preimageHex?: string;
+    keyLocation?: string;
+    overwriteBindingInput?: string;
+    keyMaterial?: { irHex?: string; proverKeyHex?: string; verifierKeyHex?: string };
+  }): { check?: (string | null)[]; proofHex?: string };
 
   permissionsList(): Record<string, OriginGrant>;
   permissionsRevoke(data: { origin: string }): void;

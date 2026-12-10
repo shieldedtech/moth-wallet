@@ -777,7 +777,7 @@
     "message": "Proof-Server-Pin"
   },
   "network_proofServerPinHelp": {
-    "message": "JSON-Messwerte für einen entfernten Proof-Server. Dieser Browser sieht das Peer-Zertifikat nicht, daher kann ein entfernter Proof-Server hier nicht beweisen. Der Witness bleibt in der Erweiterung. Localhost braucht keinen Pin."
+    "message": "JSON-Messwerte für einen entfernten Proof-Server. Der lokale Moth-Daemon vergleicht das Serverzertifikat mit diesem Pin, bevor der Witness diese Maschine verlässt. Localhost braucht keinen Pin. Läuft der Daemon nicht, bleibt der Witness in der Erweiterung."
   },
   "network_proofServerPinInvalid": {
     "message": "Der Proof-Server-Pin ist kein gültiges JSON oder es fehlt ein Messwert."

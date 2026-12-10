@@ -59,6 +59,8 @@ export default defineConfig({
       // which read the clipboard. Chrome allows that read from an extension
       // page undeclared; stricter Chromium builds such as Brave refuse it.
       'clipboardRead',
+      // Local proof bridge. The host dials the daemon Unix socket; this adds no port.
+      'nativeMessaging',
       // Chrome-only; Firefox gets sidebar_action from the sidepanel entrypoint.
       ...(browser === 'firefox' ? [] : ['sidePanel', 'offscreen']),
     ],

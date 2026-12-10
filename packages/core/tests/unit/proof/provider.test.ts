@@ -7,7 +7,9 @@ import {
   createWalletProvingService,
   ensureProverReady,
   setAttestedChannelFactory,
+  setRemoteProofBridge,
   setWasmProvingProviderFactory,
+  type RemoteProofRequest,
   type WasmKeyMaterialProvider,
   type ZkirVersion,
 } from '../../../src/proof/provider.js';
@@ -39,6 +41,7 @@ const attestation: ProofServerAttestation = {
 afterEach(() => {
   setWasmProvingProviderFactory(null);
   setAttestedChannelFactory(null);
+  setRemoteProofBridge(null);
 });
 
 describe('setWasmProvingProviderFactory', () => {
@@ -191,6 +194,16 @@ describe('createWalletProvingService in a browser-like host', () => {
 describe('remote proof server gate', () => {
   const forks = ProtocolVersion.V9NativeForkSchedule;
 
+  function inBrowser<T>(build: () => T): T {
+    const nodeProcess = globalThis.process;
+    try {
+      (globalThis as {process?: unknown}).process = undefined;
+      return build();
+    } finally {
+      globalThis.process = nodeProcess;
+    }
+  }
+
   it('keeps a loopback proof server on the plain client', () => {
     expect(() => createProvingProvider({type: 'server', url: 'http://127.0.0.1:6300'}, keyMaterial)).not.toThrow();
     expect(() => createWalletProvingService({type: 'server', url: 'http://localhost:6300'}, forks)).not.toThrow();
@@ -277,6 +290,44 @@ describe('remote proof server gate', () => {
     release();
     await expect(pending).rejects.toThrow();
     expect(keysRead).toBe(1);
+  });
+
+  it('refuses a pinned remote server in the browser when no bridge is installed', () => {
+    expect(() => inBrowser(() => createProvingProvider(
+      {type: 'server', url: 'https://proof.example', attestation},
+      keyMaterial,
+    ))).toThrow(/Node wallet/);
+  });
+
+  it('sends a pinned remote witness through the bridge and not fetch', async () => {
+    const preimage = new Uint8Array([9, 8, 7]);
+    const seen: RemoteProofRequest[] = [];
+    setRemoteProofBridge(async (request) => {
+      seen.push(request);
+      return {check: [3n, undefined]};
+    });
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      throw new Error('fetch should not run');
+    }) as typeof fetch;
+    try {
+      const provider = inBrowser(() => createProvingProvider(
+        {type: 'server', url: 'https://proof.example', attestation},
+        keyMaterial,
+      ));
+      await expect(provider.check(preimage, 'circuit')).resolves.toEqual([3n, undefined]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.preimage).toEqual(preimage);
+      expect(seen[0]?.op).toBe('check');
+      expect(seen[0]?.kind).toBe('contract');
+      expect(seen[0]?.ledger).toBe('v8');
+      expect(seen[0]?.keyLocation).toBe('circuit');
+      expect(fetched).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it('leaves the witness unsent when the session fails', async () => {

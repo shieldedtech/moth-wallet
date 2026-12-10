@@ -777,7 +777,7 @@
     "message": "Mesures du serveur de preuve"
   },
   "network_proofServerPinHelp": {
-    "message": "Mesures JSON d’un serveur de preuve distant. Ce navigateur ne voit pas le certificat du pair, donc un serveur distant ne peut pas prouver depuis l’extension. Le witness reste dans l’extension. Localhost n’a pas besoin de mesures."
+    "message": "Mesures JSON d’un serveur de preuve distant. Le démon Moth local compare le certificat du serveur à ces mesures avant que le witness ne quitte cette machine. Localhost n’a pas besoin de mesures. Si le démon n’est pas lancé, le witness reste dans l’extension."
   },
   "network_proofServerPinInvalid": {
     "message": "Les mesures du serveur de preuve ne sont pas un JSON valide ou il manque un champ."

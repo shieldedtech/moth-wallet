@@ -777,7 +777,7 @@
     "message": "Mediciones del servidor de pruebas"
   },
   "network_proofServerPinHelp": {
-    "message": "Mediciones JSON de un servidor de pruebas remoto. Este navegador no ve el certificado del par, así que un servidor remoto no puede probar desde la extensión. El witness permanece en la extensión. Localhost no necesita mediciones."
+    "message": "Mediciones JSON de un servidor de pruebas remoto. El demonio Moth local compara el certificado del servidor con estas mediciones antes de que el witness salga de esta máquina. Localhost no necesita mediciones. Si el demonio no está en ejecución, el witness permanece en la extensión."
   },
   "network_proofServerPinInvalid": {
     "message": "Las mediciones del servidor de pruebas no son un JSON válido o falta un campo."
