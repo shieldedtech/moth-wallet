@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
-import { DEFAULT_NETWORKS, serverProver } from '@shieldedtech/moth-wallet/types/network';
-import { DEFAULT_SETTINGS, getNetworkConfig, getSettings, updateSettings } from '../lib/background/settings';
+import { DEFAULT_NETWORKS, serverProver, type ProofServerAttestation } from '@shieldedtech/moth-wallet/types/network';
+import { DEFAULT_SETTINGS, endpointOverridesFor, getNetworkConfig, getSettings, updateSettings } from '../lib/background/settings';
 
 describe('extension settings', () => {
   beforeEach(() => fakeBrowser.reset());
@@ -77,5 +77,35 @@ describe('extension settings', () => {
     await fakeBrowser.storage.local.set({settings: {network: 'devnet', customEndpoints}});
 
     expect(await getNetworkConfig()).toEqual({id: 'devnet', ...customEndpoints});
+  });
+
+  it('keeps a remote proof-server pin and drops one on loopback', async () => {
+    const attestation: ProofServerAttestation = {
+      attestationHost: 'attestation.example',
+      pin: {
+        launchMeasurement: 'aa',
+        imageId: 'bb',
+        microcodeSvn: 1,
+        snpfwSvn: 2,
+        pcrs: {0: '00', 1: '01', 2: '02', 3: '03', 4: '04'},
+        applicationDiskRoothash: 'cc',
+      },
+    };
+    const customEndpoints = {
+      nodeUrl: 'wss://rpc.example',
+      indexerUrl: 'https://indexer.example/api/v4/graphql',
+      prover: {type: 'server' as const, url: 'https://proof.example', attestation},
+    };
+    await fakeBrowser.storage.local.set({settings: {network: 'preview', customEndpoints}});
+
+    expect((await getSettings()).customEndpoints?.prover).toEqual(customEndpoints.prover);
+    expect((await getNetworkConfig()).prover).toEqual(customEndpoints.prover);
+    expect(endpointOverridesFor('preview', customEndpoints)?.prover).toEqual(customEndpoints.prover);
+
+    const loopback = endpointOverridesFor('preview', {
+      ...customEndpoints,
+      prover: {type: 'server', url: 'http://localhost:6300', attestation},
+    });
+    expect(loopback?.prover).toEqual({type: 'server', url: 'http://localhost:6300'});
   });
 });

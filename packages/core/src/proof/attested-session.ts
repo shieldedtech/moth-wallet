@@ -57,14 +57,14 @@ function channelKey(config: ServerProverConfig & { attestation: ProofServerAttes
 }
 
 async function loadVeritee(): Promise<VeriteeModule> {
-  // Published on GitHub packages as @input-output-hk/veritee-attestation-verifier@^0.5.0.
-  // Resolution needs a token with read:packages; a 403 here is that auth, not a bad pin.
+  // Published as @input-output-hk/veritee-attestation-verifier@0.5.0.
+  // GitHub packages still needs a token with read:packages; a 403 here is that auth, not a bad pin.
   const specifier = '@input-output-hk/veritee-attestation-verifier';
   try {
     return await (import(specifier) as Promise<VeriteeModule>);
   } catch (cause) {
     throw new ProofError(
-      'The remote proof server needs @input-output-hk/veritee-attestation-verifier@^0.5.0. Install it from GitHub packages with a token that has read:packages.',
+      'The remote proof server needs @input-output-hk/veritee-attestation-verifier@0.5.0. Install it from GitHub packages with a token that has read:packages.',
       cause,
     );
   }

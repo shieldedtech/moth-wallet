@@ -3,6 +3,7 @@ import { browser } from 'wxt/browser';
 // the barrel drags in the ledger WASM (top-level await), which cannot exist in
 // the service worker's module graph. See lib/offscreen for where WASM lives.
 import {
+  applyStoredProofServerPin,
   canonicalNetworkId,
   DEFAULT_NETWORKS,
   isProverConfig,
@@ -190,7 +191,7 @@ export function endpointOverridesFor(network: string, endpoints: NetworkEndpoint
     nodeUrl: endpoints.nodeUrl.trim(),
     indexerUrl: endpoints.indexerUrl.trim(),
     prover: endpoints.prover.type === 'server'
-      ? serverProver(endpoints.prover.url.trim())
+      ? applyStoredProofServerPin(serverProver(endpoints.prover.url.trim()), endpoints.prover.attestation)
       : endpoints.prover,
     ...(nodeAuthHeader ? { nodeAuthHeader } : {}),
   };

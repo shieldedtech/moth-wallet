@@ -1159,7 +1159,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@input-output-hk/veritee-attestation-verifier@npm:^0.5.0":
+"@input-output-hk/veritee-attestation-verifier@npm:0.5.0":
   version: 0.5.0
   resolution: "@input-output-hk/veritee-attestation-verifier@npm:0.5.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40input-output-hk%2Fveritee-attestation-verifier%2F0.5.0%2Fe72111c8e4b4c4f1b08b72d0d98657e3f12e5d96"
   dependencies:

@@ -7,9 +7,12 @@ import { Check, Cpu, Globe, Layers, RefreshCw, Server, TriangleAlert } from 'luc
 import {
   DEFAULT_NETWORKS,
   SUPPORTED_NETWORKS,
+  applyStoredProofServerPin,
+  parseProofServerAttestation,
   proverConfigsEqual,
   resolveProverConfig,
   serverProver,
+  type ProofServerAttestation,
   type ProverConfig,
 } from '@shieldedtech/moth-wallet/types/network';
 import { t, type MessageKey } from '../../lib/i18n';
@@ -73,6 +76,32 @@ export function selectableNetworks(developerMode: boolean, current?: string): re
   );
 }
 
+function pinTextOf(prover: ProverConfig): string {
+  return prover.type === 'server' && prover.attestation ? JSON.stringify(prover.attestation) : '';
+}
+
+function pinTextParses(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  try {
+    parseProofServerAttestation(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Attach a draft pin to a server prover. Invalid JSON leaves the prover unpinned until it parses. */
+function proverWithPinText(
+  base: Extract<ProverConfig, {readonly type: 'server'}>,
+  raw: string,
+): ProverConfig {
+  if (!pinTextParses(raw)) return serverProver(base.url);
+  const trimmed = raw.trim();
+  const attestation: ProofServerAttestation | undefined = trimmed ? parseProofServerAttestation(trimmed) : undefined;
+  return applyStoredProofServerPin(base, attestation);
+}
+
 const presetFor = (network: SupportedNetwork): NetworkEndpoints => {
   const preset = DEFAULT_NETWORKS[network]!;
   return {
@@ -89,7 +118,7 @@ const normalized = (endpoints: NetworkEndpoints): NetworkEndpoints => {
     nodeUrl: endpoints.nodeUrl.trim(),
     indexerUrl: endpoints.indexerUrl.trim(),
     prover: endpoints.prover.type === 'server'
-      ? serverProver(endpoints.prover.url.trim())
+      ? applyStoredProofServerPin(serverProver(endpoints.prover.url.trim()), endpoints.prover.attestation)
       : endpoints.prover,
     // A header with no value is no header, so it must normalise away — otherwise
     // typing a name and deleting it again reads as an unsaved change for ever.
@@ -155,6 +184,10 @@ export interface NetworkConfigState {
   editAuthHeader: (field: 'name' | 'value') => (value: string) => void;
   setProverType: (type: ProverConfig['type']) => void;
   editProverUrl: (value: string) => void;
+  /** Draft JSON for the remote proof-server pin. Empty means no pin. */
+  pinText: string;
+  pinInvalid: boolean;
+  editProofServerPin: (value: string) => void;
   resetEndpoints: () => void;
   /** Turn developer mode on from the picker itself, which setup needs: before
    *  the first account exists there is no Settings screen to do it from. */
@@ -169,6 +202,8 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
   const [network, setNetwork] = useState<SupportedNetwork>(fallback);
   const [currentUrls, setCurrentUrls] = useState<NetworkEndpoints>(fallbackUrls);
   const [urls, setUrls] = useState<NetworkEndpoints>(fallbackUrls);
+  const [pinText, setPinText] = useState('');
+  const [currentPinText, setCurrentPinText] = useState('');
   const [ready, setReady] = useState(false);
 
   const [developerMode, setDeveloperMode] = useState(false);
@@ -181,6 +216,9 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
       setNetwork(named);
       setCurrentUrls(loadedUrls);
       setUrls(loadedUrls);
+      const loadedPin = pinTextOf(loadedUrls.prover);
+      setPinText(loadedPin);
+      setCurrentPinText(loadedPin);
       setDeveloperMode(settings.developerMode);
       setReady(true);
     });
@@ -188,7 +226,9 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
 
   const pick = (next: SupportedNetwork) => {
     setNetwork(next);
-    setUrls(next === current ? currentUrls : presetFor(next));
+    const nextUrls = next === current ? currentUrls : presetFor(next);
+    setUrls(nextUrls);
+    setPinText(next === current ? currentPinText : pinTextOf(nextUrls.prover));
   };
 
   const edit = (field: 'nodeUrl' | 'indexerUrl') => (value: string) => {
@@ -200,12 +240,24 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
       if (type === 'wasm') return { ...previous, prover: { type: 'wasm' } };
       if (previous.prover.type === 'server') return previous;
       const preset = presetFor(network).prover;
-      return { ...previous, prover: preset.type === 'server' ? preset : serverProver() };
+      const base = preset.type === 'server' ? preset : serverProver();
+      return { ...previous, prover: proverWithPinText(base, pinText) };
     });
   };
 
   const editProverUrl = (value: string) => {
-    setUrls((previous) => ({ ...previous, prover: serverProver(value) }));
+    setUrls((previous) => ({
+      ...previous,
+      prover: proverWithPinText(serverProver(value), pinText),
+    }));
+  };
+
+  const editProofServerPin = (value: string) => {
+    setPinText(value);
+    setUrls((previous) => {
+      if (previous.prover.type !== 'server') return previous;
+      return { ...previous, prover: proverWithPinText(serverProver(previous.prover.url), value) };
+    });
   };
 
   const editAuthHeader = (field: 'name' | 'value') => (next: string) => {
@@ -242,6 +294,7 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
   const networkChanged = ready && network !== current;
   const indexerChanged = ready && normalized(urls).indexerUrl !== normalized(currentUrls).indexerUrl;
   const normalizedUrls = normalized(urls);
+  const pinInvalid = urls.prover.type === 'server' && pinText.trim() !== '' && !pinTextParses(pinText);
 
   return {
     network,
@@ -249,7 +302,7 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
     urls,
     currentUrls,
     ready,
-    changed: ready && (networkChanged || !endpointsEqual(urls, currentUrls)),
+    changed: ready && (networkChanged || pinText.trim() !== currentPinText.trim() || !endpointsEqual(urls, currentUrls)),
     networkChanged,
     indexerChanged,
     requiresResyncConfirmation: networkChanged || indexerChanged,
@@ -258,7 +311,10 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
       ready &&
       normalizedUrls.nodeUrl !== '' &&
       normalizedUrls.indexerUrl !== '' &&
-      (normalizedUrls.prover.type === 'wasm' || normalizedUrls.prover.url !== ''),
+      (normalizedUrls.prover.type === 'wasm' || normalizedUrls.prover.url !== '') &&
+      !pinInvalid,
+    pinText,
+    pinInvalid,
     developerMode,
     available: selectableNetworks(developerMode, current),
     /** True once a value-bearing network is selected but is not yet the saved
@@ -269,7 +325,12 @@ export function useNetworkConfig(fallback: SupportedNetwork = 'mainnet'): Networ
     editAuthHeader,
     setProverType,
     editProverUrl,
-    resetEndpoints: () => setUrls(presetFor(network)),
+    editProofServerPin,
+    resetEndpoints: () => {
+      const preset = presetFor(network);
+      setUrls(preset);
+      setPinText(pinTextOf(preset.prover));
+    },
     enableDeveloperMode,
     save,
   };
@@ -350,11 +411,26 @@ export function NetworkFields({ state }: { state: NetworkConfigState }) {
           {t('network_provingHelp')}
         </p>
         {state.urls.prover.type === 'server' && (
-          <UrlField
-            label={t('network_proofServerUrl')}
-            value={state.urls.prover.url}
-            onChange={state.editProverUrl}
-          />
+          <>
+            <UrlField
+              label={t('network_proofServerUrl')}
+              value={state.urls.prover.url}
+              onChange={state.editProverUrl}
+            />
+            <label className="flex flex-col gap-1.5 text-[12.5px] font-semibold">
+              {t('network_proofServerPin')}
+              <textarea
+                className="min-h-24 w-full rounded-2xl border border-input bg-card px-4 py-3 font-mono text-sm font-normal text-foreground focus:border-foreground focus:outline-none"
+                value={state.pinText}
+                spellCheck={false}
+                onChange={(event) => state.editProofServerPin(event.target.value)}
+              />
+            </label>
+            <p className="m-0 text-[11.5px] leading-relaxed text-muted-foreground">{t('network_proofServerPinHelp')}</p>
+            {state.pinInvalid && (
+              <p className="m-0 text-sm text-destructive" role="alert">{t('network_proofServerPinInvalid')}</p>
+            )}
+          </>
         )}
       </div>
     </>
