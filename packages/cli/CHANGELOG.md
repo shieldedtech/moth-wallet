@@ -1,5 +1,33 @@
 # @shieldedtech/moth-cli
 
+## 0.16.1
+
+### Patch Changes
+
+- Updated dependencies [456580d]
+- Updated dependencies [045f39d]
+  - @shieldedtech/moth-wallet@0.16.1
+  - @shieldedtech/moth-tui@0.16.1
+
+## 0.16.0
+
+### Minor Changes
+
+- 3df069e: `MOTH_ALLOW_MAINNET=1` lets one command run on mainnet. Every command still refuses `--network mainnet` by default; with the variable set in its environment, the refusal becomes a warning for that process and the "not for real funds" banner still prints. This matches the opt-in the extension and iOS app ask for (developer mode and a real-funds confirmation). Moth remains unaudited and is not for production use.
+
+### Patch Changes
+
+- Updated dependencies [bc2bf29]
+- Updated dependencies [254db48]
+- Updated dependencies [b07688c]
+- Updated dependencies [b74d708]
+- Updated dependencies [9aa8ab9]
+- Updated dependencies [2afe306]
+- Updated dependencies [8343510]
+- Updated dependencies [3c0ef70]
+  - @shieldedtech/moth-wallet@0.16.0
+  - @shieldedtech/moth-tui@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes

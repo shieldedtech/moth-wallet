@@ -371,8 +371,10 @@ const DEFAULT_ANONYMITY_LEVEL = 7;
 
 /**
  * The SDK's projections sync service, with each pass's nullifier lookups
- * resumed from the previous one's earliest match instead of from block zero.
- * Unbounded, a pass costs one whole-chain lookup per spend the wallet ever made.
+ * started where the previous pass finished, then resumed from the previous
+ * lookup's earliest match, instead of from block zero. Unbounded, a pass costs
+ * one whole-chain lookup per spend the wallet ever made, and a caught-up
+ * wallet repeats one every pass.
  *
  * `onPosition` hears how far each pass has got, which the wallet state cannot
  * say: a pass applies nothing to it until it ends.
@@ -412,7 +414,7 @@ export const makeProjectionsSyncService = (
         state,
         secretKey,
         configuration.anonymityLevel ?? DEFAULT_ANONYMITY_LEVEL,
-        {...indexer, blockData, subscribeDustNullifierTransactions: resumingFromLastSpend(lookup)},
+        {...indexer, blockData, subscribeDustNullifierTransactions: resumingFromLastSpend(lookup, resolved)},
         configuration.ledgerParametersCodecs,
       ).pipe(Stream.provideSomeLayer(Layer.merge(indexer.connectionLayer(), indexer.queryClient())));
     },

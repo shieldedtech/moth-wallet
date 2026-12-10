@@ -14,8 +14,7 @@ final class AccountsTests: XCTestCase {
         app.tabBars.buttons["Settings"].tap()
         app.buttons["New account"].tap()
         XCTAssertTrue(app.staticTexts["Your recovery phrase"].waitForExistence(timeout: 60), "second account's phrase")
-        app.switches.firstMatch.switches.firstMatch.tap()
-        app.buttons["Continue"].tap()
+        confirmBackup(app)
         XCTAssertTrue(app.navigationBars["Moth"].waitForExistence(timeout: 120), "second account unlocked")
         XCTAssertTrue(header(app, "account-2").waitForExistence(timeout: 10), "second account is active")
 
@@ -40,7 +39,9 @@ final class AccountsTests: XCTestCase {
         let network = reveal(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Network'")).firstMatch, in: app)
         choose(app.buttons["preprod"], fromMenu: network)
         app.tabBars.buttons["Wallet"].tap()
-        XCTAssertTrue(header(app, "· preprod").waitForExistence(timeout: 60), "account moved to preprod")
+        // Moving reloads the accounts from the engine, so the name here is the stored one, not
+        // just the one the app showed straight after Save.
+        XCTAssertTrue(header(app, "Savings · preprod").waitForExistence(timeout: 60), "account moved to preprod, still renamed")
     }
 
     /// The wallet header is a List section header, which iOS shows in capitals, so match any case.

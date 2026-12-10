@@ -84,8 +84,13 @@ interface Slot {
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
+// A dApp call's key is `contract:<address>/<circuit>?vk=<hash>`. Pool lines reach the
+// timings log, which promises never to hold an address, so only the circuit is kept.
+const CONTRACT_KEY = /contract:[^/\s]*\/([^?\s]*)(\?\S*)?/g;
+export const redactKeyLocations = (text: string): string => text.replace(CONTRACT_KEY, 'contract:…/$1');
+
 const describeKey = (request: KeyRequest): string =>
-  request.req === 'lookupKey' ? `key ${request.keyLocation}` : `params k=${request.k}`;
+  request.req === 'lookupKey' ? `key ${redactKeyLocations(request.keyLocation)}` : `params k=${request.k}`;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -101,7 +106,8 @@ export function createProofPool(options: ProofPoolOptions): ProofPool {
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
   const keyTimeoutMs = options.keyTimeoutMs ?? DEFAULT_KEY_TIMEOUT_MS;
   const jobTimeoutMs = options.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
-  const log = (line: string) => (options.log ?? console.info)(`${LOG_PREFIX} ${line}`);
+  // Redacted here too: a failed lookup's error message can repeat the key location.
+  const log = (line: string) => (options.log ?? console.info)(`${LOG_PREFIX} ${redactKeyLocations(line)}`);
   const elapsed = (job: Job) => `${((Date.now() - (job.startedAt ?? Date.now())) / 1000).toFixed(1)} s`;
   const slots: Slot[] = [];
   const queue: Job[] = [];
@@ -193,7 +199,12 @@ export function createProofPool(options: ProofPoolOptions): ProofPool {
       if (isKeyRequest(message)) void answerKey(slot, message);
       else finish(slot, message);
     };
-    worker.onerror = (event) => fail(slot, new Error(`Proof worker failed: ${event.message || 'script error'}`));
+    worker.onerror = (event) => {
+      const error = new Error(`Proof worker failed: ${event.message || 'script error'}`);
+      // Otherwise a crashed worker leaves "started" as its job's last line.
+      log(slot.job ? `job ${slot.job.id}: ${slot.job.op} failed after ${elapsed(slot.job)}: ${error.message}` : error.message);
+      fail(slot, error);
+    };
     slots.push(slot);
     return slot;
   }
