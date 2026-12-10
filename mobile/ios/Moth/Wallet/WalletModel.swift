@@ -108,7 +108,11 @@ final class WalletModel: ObservableObject {
 
     func start() async {
         do {
-            try NativeProver.start()
+            // Off the main thread: on a fresh install this copies the bundled proving parameters
+            // (about 70 MB) and starts the prover, and the UI must keep responding meanwhile.
+            let started = Date()
+            try await Task.detached(priority: .userInitiated) { try NativeProver.start() }.value
+            DebugLog.write("launch: prover started in \(Int(Date().timeIntervalSince(started) * 1000))ms")
             let engine = Engine()
             engine.onEvent = { [weak self] in self?.handle($0) }
             self.engine = engine
@@ -194,11 +198,26 @@ final class WalletModel: ObservableObject {
         phase = .locked
     }
 
+    /// Shows the new name at once: while a sync is catching up, the engine can take ten seconds
+    /// or more to store it and list the accounts again. A refused rename restores the old name.
     func rename(_ account: Account, to label: String) async {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The engine stores an empty name as no label, so the account shows its own name again.
+        relabel(account.name, trimmed.isEmpty ? nil : trimmed)
         await perform {
-            try await engine!.run("setLabel", [account.name, label, account.network])
+            do {
+                try await engine!.run("setLabel", [account.name, label, account.network])
+            } catch {
+                relabel(account.name, account.label)
+                throw error
+            }
             try await refreshAccounts()
         }
+    }
+
+    private func relabel(_ name: String, _ label: String?) {
+        guard let i = accounts.firstIndex(where: { $0.name == name }) else { return }
+        accounts[i] = Account(name: name, label: label, network: accounts[i].network)
     }
 
     /// Removes an account from this phone. Its funds stay on chain, reachable by its phrase.
@@ -564,7 +583,8 @@ final class WalletModel: ObservableObject {
         do {
             try await work()
         } catch VaultError.canceled {
-            // The user dismissed Face ID; stay where we are.
+            // Face ID was dismissed; stay where we are. Logged, because a cancel leaves no other trace.
+            DebugLog.write("canceled")
         } catch {
             DebugLog.write("error \(error.localizedDescription)")
             self.error = error.localizedDescription

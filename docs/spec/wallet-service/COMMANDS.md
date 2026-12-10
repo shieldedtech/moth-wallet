@@ -46,7 +46,7 @@ Every command accepts these. Defaults shown.
 | Flag | Short | Default | Purpose |
 |---|---|---|---|
 | `--output` | `-o` | `text` | `text` or `json` |
-| `--network` | `-n` | `devnet` | One of `devnet`, `preview`, `preprod`, `qanet`, `local`, `undeployed`. `local` is midnight-node's local-env (node on `9933`), `undeployed` the local devnet stack (node on `9944`); both use the indexer on `8088`. Not restricted to that list — endpoints are overridable, so a custom id is a valid target and gets the localhost defaults. `mainnet` parses but every command refuses it: Moth is unaudited and not for real funds. |
+| `--network` | `-n` | `devnet` | One of `devnet`, `preview`, `preprod`, `qanet`, `local`, `undeployed`. `local` is midnight-node's local-env (node on `9933`), `undeployed` the local devnet stack (node on `9944`); both use the indexer on `8088`. Not restricted to that list — endpoints are overridable, so a custom id is a valid target and gets the localhost defaults. `mainnet` parses but every command refuses it: Moth is unaudited and not for real funds. `MOTH_ALLOW_MAINNET=1` in a command's environment turns the refusal into a warning for that process. |
 | `--wallet` | `-w` | active | Wallet name from `~/.moth/wallets/` |
 | `--verbose` | `-v` | off | Debug output to stderr |
 | `--timeout` | `-t` | varies | Per-op timeout (seconds) |
