@@ -78,6 +78,9 @@ export {
   type ShieldedCoinInfo, type UnshieldedCoinInfo, type DustCoinInfo,
 } from './sync/wallet-sync.js';
 export type {DustFeePass} from './sync/dust-transacting.js';
+export {
+  COIN_SELECTION_STRATEGIES, parseCoinSelectionStrategy, type CoinSelectionStrategy,
+} from './sync/coin-selection.js';
 export {secondsUntilFull} from './sync/dust-generation.js';
 export {
   summarizeTransaction, summarizeConnectorTransaction, decodeConnectorTransaction,
@@ -120,11 +123,14 @@ export {
 } from './sync/dust-ledger-health.js';
 export {
   readEventWitness,
+  readEventWitnessRetrying,
+  WITNESS_RETRY_DELAYS_MS,
   compareWitness,
   verifyCursorWitness,
   type CursorWitness,
   type WitnessStream,
   type WitnessVerdict,
+  type WitnessRetryOptions,
 } from './sync/cursor-witness.js';
 export {
   createTimingRecorder,

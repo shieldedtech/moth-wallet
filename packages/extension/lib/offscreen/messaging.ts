@@ -18,7 +18,7 @@ import type { HistoryEntry } from '@midnightntwrk/dapp-connector-api';
 import type { RelayState } from './relay-socket';
 import type { DustNotYet, FeeEstimate } from '../messaging/protocol';
 import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
-import type { CardanoAddressesResult, CardanoStatusResult } from './cardano-host';
+import type { CardanoAddressesResult, CardanoBalanceResult, CardanoStatusResult } from './cardano-host';
 import type { CardanoAccountList } from '@shieldedtech/moth-wallet/cardano/accounts';
 
 /**
@@ -74,6 +74,10 @@ export interface TxSummaryDTO {
   receives: TxTokenAmountDTO[];
   /** Contract calls, deploys and maintenance updates in the transaction. */
   contractActions: number;
+  /** `contractActions` by kind, so a deploy is never presented as a call. */
+  contractCalls: number;
+  contractDeploys: number;
+  maintenanceUpdates: number;
 }
 
 /** Contract circuit material supplied by a connected dApp for one proof call. */
@@ -237,6 +241,11 @@ export interface OffscreenProtocol {
     config: CardanoNetworkConfig;
     accountIndex?: number;
   }): CardanoAddressesResult;
+  'os/cardanoBalance'(data: {
+    mnemonic: string;
+    config: CardanoNetworkConfig;
+    accountIndex?: number;
+  }): CardanoBalanceResult;
   'os/cardanoStatus'(data: {
     mnemonic: string;
     config: CardanoNetworkConfig;
@@ -488,6 +497,8 @@ export interface OffscreenProtocol {
   'os/eventTxStage'(stage: TxStage): void;
   /** Node relay reachability, pushed whenever it changes. */
   'os/eventRelayState'(state: RelayState): void;
+  /** A proof-pool diagnostic line: job start, key lookups, finish, timeout. */
+  'os/eventProofLog'(line: string): void;
 }
 
 export const { sendMessage: offscreenSend, onMessage: offscreenOn } =

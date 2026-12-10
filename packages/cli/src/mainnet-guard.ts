@@ -44,8 +44,24 @@ export function refuseMainnet(): never {
   process.exit(1);
 }
 
+/**
+ * MOTH_ALLOW_MAINNET=1 downgrades the refusal to a warning for one process: the
+ * CLI's counterpart of the extension's and the iOS app's developer-mode opt-in.
+ *
+ * Opt-in per invocation rather than a stored setting: every other moth command
+ * keeps the refusal, and anything that reaches mainnet has to say so in its own
+ * environment. The banner still prints, because its warning is still true.
+ */
+function mainnetAllowed(): boolean {
+  return process.env.MOTH_ALLOW_MAINNET === '1';
+}
+
 /** Refuse if `networkId` names mainnet; otherwise return it unchanged. */
 export function assertNotMainnet(networkId: string): string {
-  if (isMainnet(networkId)) refuseMainnet();
+  if (isMainnet(networkId)) {
+    if (!mainnetAllowed()) refuseMainnet();
+    process.stderr.write(BANNER);
+    process.stderr.write('  MOTH_ALLOW_MAINNET=1 — proceeding on mainnet anyway.\n\n');
+  }
   return networkId;
 }

@@ -1,5 +1,6 @@
 // A projections pass follows a coin's spend chain one lookup per spend. These
-// pin where each lookup starts: the first at block zero, every later one at the
+// pin where each lookup starts: the first at the block the previous pass
+// resolved through (zero for a wallet with none), every later one at the
 // earliest block the one before it matched.
 
 import { describe, expect, it } from 'vitest';
@@ -29,6 +30,23 @@ describe('resumingFromLastSpend', () => {
     const { lookup, startedFrom } = scripted([[40]]);
     await collect(resumingFromLastSpend(lookup)([1n], 100, 2));
     expect(startedFrom).toEqual([0]);
+  });
+
+  it('starts the first lookup at the block the previous pass resolved through', async () => {
+    // A wallet that is caught up re-checks its unspent coin every pass; from block
+    // zero that is a whole-chain lookup every few seconds, forever.
+    const { lookup, startedFrom } = scripted([[], []]);
+    await collect(resumingFromLastSpend(lookup, 3_784_000)([1n], 3_784_888, 2));
+    await collect(resumingFromLastSpend(lookup, 3_784_888)([1n], 3_784_890, 2));
+    expect(startedFrom).toEqual([3_784_000, 3_784_888]);
+  });
+
+  it('moves a resumed pass on to the block a later spend matched', async () => {
+    const { lookup, startedFrom } = scripted([[3_784_500], []]);
+    const walk = resumingFromLastSpend(lookup, 3_784_000);
+    await collect(walk([1n], 3_784_888, 2));
+    await collect(walk([2n], 3_784_888, 2));
+    expect(startedFrom).toEqual([3_784_000, 3_784_500]);
   });
 
   it('starts each later lookup at the block the previous one matched', async () => {
