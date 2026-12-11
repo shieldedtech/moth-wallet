@@ -48,6 +48,11 @@ function resetIdleDeps(): void {
 }
 resetIdleDeps();
 
+const recordTiming = vi.fn<(source: string, message: string) => Promise<void>>();
+vi.mock('../lib/background/timings', () => ({
+  record: (source: string, message: string) => recordTiming(source, message),
+}));
+
 const TEARDOWN_DELAY_MS = 10_000;
 
 function fakePort() {
@@ -86,6 +91,7 @@ describe('sync-service teardown', () => {
     close.mockReset().mockResolvedValue(undefined);
     syncEnsure.mockReset().mockResolvedValue(undefined);
     hasPendingApproval.mockReset().mockReturnValue(false);
+    recordTiming.mockReset().mockResolvedValue(undefined);
     resetIdleDeps();
     sync = await import('../lib/background/sync-service');
   });
@@ -295,6 +301,48 @@ describe('sync-service teardown', () => {
 
       expect(syncEnsure).toHaveBeenCalledTimes(1);
       expect(syncEnsure).toHaveBeenCalledWith(expect.objectContaining({ walletName: 'Account-2' }));
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    // Nothing retries a failed re-attach with no window open, and the engine it
+    // leaves behind saves no snapshots, so it exits like every other failure.
+    it('exits and records it when the re-attach fails', async () => {
+      syncEnsure.mockRejectedValue(new Error('Offscreen document did not become ready'));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('re-attach'));
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the network settings cannot be read for the re-attach', async () => {
+      getNetworkConfig.mockRejectedValue(new Error('storage unavailable'));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    // A panel that opened during the failed attempt owns the next start.
+    it('leaves the document alone when a window opened during a failed re-attach', async () => {
+      let failEnsure: (error: Error) => void = () => {};
+      syncEnsure.mockReturnValue(new Promise<void>((_, reject) => (failEnsure = reject)));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      sync.addPort(fakePort().port);
+      failEnsure(new Error('Offscreen document did not become ready'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(syncStop).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
     });
 

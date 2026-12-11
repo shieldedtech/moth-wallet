@@ -50,9 +50,10 @@ let syncHoldSince: number | null = null;
 
 // When the extension goes fully idle we don't just stop sync — we close the
 // offscreen document too, so the worker + WASM heap exit with it and the SW
-// suspends (~30s later). Auto-lock "never" keeps an unlocked wallet syncing instead. A short debounce absorbs port flaps (panel toggle,
-// reload) without thrashing the worker/WASM init; resume from the IDB cache is
-// cheap. See teardown().
+// suspends (~30s later). Auto-lock "never" keeps an unlocked wallet syncing
+// instead. A short debounce absorbs port flaps (panel toggle, reload) without
+// thrashing the worker/WASM init; resume from the IDB cache is cheap. See
+// teardown().
 const TEARDOWN_DELAY_MS = 10_000;
 let teardownTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -341,13 +342,19 @@ async function sessionThatKeepsSyncing(): Promise<Session | null> {
 }
 
 // An idle wallet exits unless it keeps syncing, in which case a service worker that
-// restarted re-attaches so balance snapshots keep being saved. Exiting is the fallback.
+// restarted re-attaches so balance snapshots keep being saved. Exiting is the fallback,
+// a failed re-attach included: with no window open, nothing would retry it.
 async function settleIdle(): Promise<void> {
   const session = await sessionThatKeepsSyncing().catch(() => null);
   if (!idle()) return;
   if (!session) return teardown();
   if (currentKey !== null) return;
-  await startSync(session, await getNetworkConfig()).catch(() => {});
+  try {
+    await startSync(session, await getNetworkConfig());
+  } catch {
+    void recordTiming('sync', 'idle: could not re-attach to the background sync, exiting');
+    if (idle()) await teardown();
+  }
 }
 
 // Full exit: stop the sync engine (awaits its final sync-state save to IDB),

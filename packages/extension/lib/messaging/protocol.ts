@@ -140,7 +140,7 @@ export interface ExtensionSettings {
   network: string;
   /** Full endpoint overrides for `network`; null uses its maintained preset. */
   customEndpoints: NetworkEndpoints | null;
-  /** Minutes of inactivity before the wallet auto-locks; null = never (demo). */
+  /** Minutes of inactivity before the wallet auto-locks; null = never lock. */
   autoLockMinutes: number | null;
   /** Base URL of the `.shielded` name-registry read API for send-to-name
    *  (e.g. `http://localhost:4000`); null disables name resolution. See
