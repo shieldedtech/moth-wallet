@@ -85,7 +85,6 @@ describe('summarizeDustGeneration', () => {
     const g = summarize([], [coin(v)]);
 
     expect(g.limit).toBe(v * params.nightDustRatio);
-    expect(g.registered).toBe(true);
     expect(g.registeredNight).toBe(0n);
   });
 
@@ -109,6 +108,82 @@ describe('summarizeDustGeneration', () => {
     expect(g.registeredNight).toBe(3_000n * STAR);
     expect(g.limit).toBe(3_000n * STAR * params.nightDustRatio);
     expect(g.newestRegisteredAt).toEqual(NOW);
+  });
+
+  // DUST can be generated to a wallet by NIGHT it does not hold: cNIGHT
+  // registered on Cardano, or another wallet naming it as receiver.
+  describe('sources', () => {
+    const cap = (star: bigint) => star * params.nightDustRatio;
+    const CNIGHT = 100n * STAR;
+    const OWN = 37n * STAR;
+
+    // 500 DUST from 100 cNIGHT beside 37 unregistered NIGHT read as "from your
+    // 100 NIGHT, registered", with a stop action that had nothing to stop.
+    it('credits nothing to the wallet when only outside NIGHT generates', () => {
+      const g = summarize([], [coin(CNIGHT)], cap(CNIGHT));
+
+      expect(g.limit).toBe(cap(CNIGHT));
+      expect(g.externalLimit).toBe(cap(CNIGHT));
+      expect(g.walletLimit).toBe(0n);
+      expect(g.registered).toBe(false);
+      expect(g.registeredNight).toBe(0n);
+    });
+
+    it('credits everything to the wallet when only its own NIGHT generates', () => {
+      const g = summarize([night(OWN)], [coin(OWN)]);
+
+      expect(g.limit).toBe(cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(0n);
+      expect(g.registered).toBe(true);
+    });
+
+    it('splits the cap when both generate', () => {
+      const g = summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]);
+
+      expect(g.limit).toBe(cap(CNIGHT) + cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(cap(CNIGHT));
+      expect(g.registered).toBe(true);
+    });
+
+    it('credits a fresh registration to the wallet before its records arrive', () => {
+      const g = summarize([night(OWN)], []);
+
+      expect(g.limit).toBe(cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(0n);
+      expect(g.registered).toBe(true);
+      expect(g.designated).toBe(0n);
+    });
+
+    // The subtraction cannot tell whose records are missing, so the outside
+    // share is short by the new registration's cap until they arrive.
+    it('understates the outside share while a fresh registration settles beside it', () => {
+      const g = summarize([night(OWN)], [coin(CNIGHT)]);
+
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(cap(CNIGHT) - cap(OWN));
+      expect(g.limit).toBe(cap(CNIGHT));
+    });
+
+    it('does not count a decaying coin as an outside source', () => {
+      const g = summarize([], [coin(CNIGHT, NOW)], cap(CNIGHT));
+
+      expect(g.externalLimit).toBe(0n);
+      expect(g.limit).toBe(0n);
+    });
+
+    it('always splits the cap exactly', () => {
+      for (const g of [
+        summarize([], [coin(CNIGHT)]),
+        summarize([night(OWN)], [coin(CNIGHT)]),
+        summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]),
+        summarize([night(CNIGHT)], [coin(OWN)]),
+      ]) {
+        expect(g.walletLimit + g.externalLimit).toBe(g.limit);
+      }
+    });
   });
 
   describe('fill time', () => {
