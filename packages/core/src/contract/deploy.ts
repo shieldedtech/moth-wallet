@@ -3,7 +3,6 @@
 
 import {resolve as resolvePath} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createRequire} from 'node:module';
 import * as Rx from 'rxjs';
 import {createKeystore} from '@midnightntwrk/wallet-sdk/unshielded';
 import {MidnightBech32m, UnshieldedAddress} from '@midnightntwrk/wallet-sdk/address-format';
@@ -17,6 +16,7 @@ import type {SyncedWallet} from '../sync/wallet-sync.js';
 import type {WalletKeys} from '../sync/operations.js';
 import {unshieldedSecretOf} from './wallet-provider.js';
 import {openContract} from './midnight-js.js';
+import {bridgeMaintenanceAuthority} from './runtime-bridge.js';
 
 export interface DeployOptions {
   artifact: ContractArtifact;
@@ -224,53 +224,8 @@ export async function deployContract(options: DeployOptions): Promise<Transactio
     witnesses,
   });
 
-  // A project with onchain-runtime-v3 but no midnight-js deploys through moth's copy, whose
-  // WASM objects its contract module refuses (CWE-706); the setter re-reads them through the
-  // project's runtime and passes objects from the same tree through unchanged.
-  const projRoot = projectDir?.trim() || resolvePath(artifact.path, '..', '..');
-  const projRequire = createRequire(resolvePath(projRoot, 'node_modules', '_virtual.js'));
-  const patchedProperties: Array<{proto: any; prop: string; desc: PropertyDescriptor}> = [];
-  try {
-    const projRuntime = projRequire('@midnight-ntwrk/onchain-runtime-v3');
-
-    // Map: [HostPrototype, propertyName, ExpectedWASMClass]
-    // Only maintenanceAuthority crosses tree boundaries — setOperation receives
-    // objects from the same tree since they come from contractState.operation().
-    const settersToProxy: Array<[string, string, string]> = [
-      ['ContractState', 'maintenanceAuthority', 'ContractMaintenanceAuthority'],
-    ];
-
-    for (const [hostClass, prop, expectedClass] of settersToProxy) {
-      const proto = projRuntime[hostClass]?.prototype;
-      const ExpectedKlass = projRuntime[expectedClass];
-      if (!proto || !ExpectedKlass) continue;
-
-      const desc = Object.getOwnPropertyDescriptor(proto, prop);
-      if (!desc?.set || !desc.configurable) continue;
-
-      const origSetter = desc.set;
-      patchedProperties.push({proto, prop, desc});
-
-      Object.defineProperty(proto, prop, {
-        get: desc.get,
-        set(value: any) {
-          if (value instanceof ExpectedKlass) {
-            return origSetter.call(this, value);
-          }
-          // Cross-tree: serialize → deserialize into project's WASM memory
-          if (typeof value?.serialize === 'function' && typeof ExpectedKlass.deserialize === 'function') {
-            const converted = ExpectedKlass.deserialize(value.serialize());
-            return origSetter.call(this, converted);
-          }
-          return origSetter.call(this, value);
-        },
-        configurable: true,
-        enumerable: desc.enumerable,
-      });
-    }
-  } catch {
-    // Project doesn't have onchain-runtime-v3 — no patching needed
-  }
+  // Only a project without midnight-js mixes two runtimes; see runtime-bridge.ts.
+  const unbridge = bridgeMaintenanceAuthority(projectDir?.trim() || resolvePath(artifact.path, '..', '..'));
 
   onProgress?.('proving');
 
@@ -308,13 +263,6 @@ export async function deployContract(options: DeployOptions): Promise<Transactio
     if (err instanceof Error && err.stack) (walletErr as any).originalStack = err.stack;
     throw walletErr;
   } finally {
-    // Restore original WASM setters
-    for (const {proto, prop, desc} of patchedProperties) {
-      try {
-        Object.defineProperty(proto, prop, desc);
-      } catch {
-        /* best effort */
-      }
-    }
+    unbridge();
   }
 }
