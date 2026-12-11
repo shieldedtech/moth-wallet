@@ -2,12 +2,15 @@
 // tells the panel to re-read the feed. History decides whether a submission is
 // pending, applied or rejected; the host's record only supplies the row's detail.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const core = vi.hoisted(() => {
   const entries = new Map<string, string>();
   return {
     entries,
+    /** Set to hold every store write open, as a stalled IndexedDB would. */
+    stalledPut: undefined as Promise<void> | undefined,
+    deriveActivity: vi.fn(),
     startWalletSync: vi.fn(),
     buildTransferTransaction: vi.fn(),
     balanceTransaction: vi.fn(),
@@ -27,6 +30,7 @@ vi.mock('@shieldedtech/moth-browser', () => ({
       return core.entries.get(key) ?? null;
     }
     async put(key: string, value: string) {
+      await core.stalledPut;
       core.entries.set(key, value);
     }
     async delete(key: string) {
@@ -53,7 +57,7 @@ vi.mock('@shieldedtech/moth-browser', () => ({
   DustRegistrationNotYetError: class extends Error {},
   signMessage: vi.fn(),
   deriveAppSecret: vi.fn(),
-  deriveActivity: vi.fn(),
+  deriveActivity: core.deriveActivity,
   createProvingProvider: vi.fn(),
   ensureProverReady: vi.fn(async () => undefined),
   resolveProverConfig: vi.fn(),
@@ -72,6 +76,9 @@ vi.mock('./../lib/offscreen/relay-socket', () => ({
   relayRetry: (fn: unknown) => fn,
 }));
 vi.mock('@midnightntwrk/ledger-v8', () => ({}));
+vi.mock('@shieldedtech/moth-wallet/wallet/address', () => ({
+  deriveAllAddressesFromSeed: () => ({ nightExternal: { bech32m: { preprod: 'mn_addr_preprod1own' } } }),
+}));
 vi.mock('./../lib/messaging/balances-json', () => ({ serializeBalances: () => '{}' }));
 
 // Warm the module graph at collection time, where no hook timeout applies.
@@ -109,6 +116,7 @@ describe('wallet-host submission records', () => {
   beforeEach(async () => {
     vi.resetModules();
     core.entries.clear();
+    core.stalledPut = undefined;
     for (const mock of Object.values(core)) if (vi.isMockFunction(mock)) mock.mockReset();
     core.history.mockResolvedValue([]);
     core.adoptTransaction.mockReturnValue(finalizedTx());
@@ -168,6 +176,56 @@ describe('wallet-host submission records', () => {
 
       expect(await recorded()).toEqual([]);
       expect(activityChanges).toEqual([HASH]);
+    });
+  });
+
+  describe('with a stalled store', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('sends once the bounded wait on the record is over', async () => {
+      core.stalledPut = new Promise(() => undefined);
+      core.buildTransferTransaction.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockResolvedValue('facade-id');
+      await host.syncEnsure(SEED, WALLET, NETWORK);
+      vi.useFakeTimers();
+
+      const sent = host.sendTokens(SEED, WALLET, NETWORK, [REQUEST]);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(core.submitFinalizedTransaction).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      await expect(sent).resolves.toEqual({ txHash: 'facade-id' });
+    });
+
+    it('still reports a failed send', async () => {
+      core.stalledPut = new Promise(() => undefined);
+      core.buildTransferTransaction.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('no relay connection'));
+      await host.syncEnsure(SEED, WALLET, NETWORK);
+      vi.useFakeTimers();
+
+      const sent = expect(host.sendTokens(SEED, WALLET, NETWORK, [REQUEST])).rejects.toThrow('no relay connection');
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      await sent;
+    });
+  });
+
+  describe('activityGet', () => {
+    it('leaves out a rejection the wallet never submitted, as a fee estimate records', async () => {
+      const estimate = { hash: 'e'.repeat(64), lifecycle: { status: 'rejected' } };
+      const failedSend = { hash: HASH, lifecycle: { status: 'rejected' } };
+      core.history.mockResolvedValue([estimate, failedSend]);
+      core.buildTransferTransaction.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('1010: Invalid Transaction'));
+      await host.sendTokens(SEED, WALLET, NETWORK, [REQUEST]).catch(() => undefined);
+      core.deriveActivity.mockReturnValue([]);
+
+      await host.activityGet(SEED, WALLET, NETWORK);
+
+      expect(core.deriveActivity).toHaveBeenCalledWith([failedSend], expect.anything());
     });
   });
 

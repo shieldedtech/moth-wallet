@@ -45,8 +45,17 @@ export async function loadSubmissions(
   walletName: string,
 ): Promise<SubmittedTx[]> {
   try {
-    const raw = await store.get(submissionsKey(networkId, walletName));
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return parseSubmissions(await store.get(submissionsKey(networkId, walletName)));
+  } catch {
+    return [];
+  }
+}
+
+/** The stored records, or none when the payload is absent or corrupt. */
+function parseSubmissions(raw: string | null | undefined): SubmittedTx[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as SubmittedTx[]) : [];
   } catch {
     return [];
@@ -74,7 +83,9 @@ function updateSubmissions(
 ): Promise<void> {
   const key = submissionsKey(networkId, walletName);
   const run = (writes.get(key) ?? Promise.resolve()).then(async () => {
-    await saveSubmissions(store, networkId, walletName, update(await loadSubmissions(store, networkId, walletName)));
+    // Read directly: a failed read must fail the write, not save over the records it could not see.
+    const existing = parseSubmissions(await store.get(key));
+    await saveSubmissions(store, networkId, walletName, update(existing));
   });
   const settled = run.catch(() => {});
   writes.set(key, settled);
@@ -136,6 +147,30 @@ export function connectorSubmission(hash: string, prepared: PreparedSubmission |
     outputs: prepared.transfer?.outputs,
     ...(single ? { tokenType: single.tokenId, tokenKind: single.kind, amount: single.amount } : {}),
   };
+}
+
+/** The parts of a history entry that say whether the chain or only the wallet gave its verdict. */
+interface HistoryVerdict {
+  hash: string;
+  identifiers?: readonly string[];
+  status?: unknown;
+  lifecycle?: { status: string };
+}
+
+/**
+ * Drop the rejected history entries no submission record stands behind. The SDK
+ * records a rejection for every transaction it reverts, including the one a fee
+ * estimate builds and never sends, and history cannot tell those from a failed send.
+ */
+export function withoutUnsentRejections<E extends HistoryVerdict>(
+  entries: readonly E[],
+  submissions: readonly SubmittedTx[],
+): E[] {
+  const sent = new Set(submissions.flatMap((tx) => (tx.transactionHash ? [tx.hash, tx.transactionHash] : [tx.hash])));
+  return entries.filter((entry) => {
+    if (entry.status !== undefined || entry.lifecycle?.status !== 'rejected') return true;
+    return sent.has(entry.hash) || (entry.identifiers ?? []).some((identifier) => sent.has(identifier));
+  });
 }
 
 /** Turn a not-yet-applied submission into a provisional activity entry. */

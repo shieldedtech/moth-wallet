@@ -83,6 +83,7 @@ import {
   loadSubmissions,
   mergeSubmissions,
   recordSubmission,
+  withoutUnsentRejections,
   submissionsKey,
   type PreparedSubmission,
   type SubmittedTx,
@@ -794,8 +795,8 @@ function submitTracked<T>(network: NetworkConfig, walletName: string, submit: ()
   return submitWithHealthTracking(submit, {network, walletName});
 }
 
-// Best effort: a bookkeeping failure must never turn a submitted transaction
-// into a reported error — the tokens are already on their way.
+// Best effort: a bookkeeping failure must never fail or report an error for the
+// submission it describes.
 async function noteSubmitted(networkId: string, walletName: string, tx: SubmittedTx): Promise<void> {
   try {
     await recordSubmission(new IdbSyncStateStore(), networkId, walletName, tx);
@@ -813,11 +814,26 @@ function hashOrNull(transaction: Parameters<typeof transactionHashOf>[0]): strin
   }
 }
 
+/** How long a submission waits on its feed record before going ahead without it. */
+const RECORD_WAIT_MS = 1_000;
+
+/** Wait for `work` at most `ms`; past that it carries on in the background. `work` must not reject. */
+function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 /**
  * Submit `transaction` with its feed record written first, so the row carries
  * its recipient and amount while it is pending and if it is rejected. A
  * submission that failed before history recorded it was never sent, so its
- * record is dropped rather than left to show as pending.
+ * record is dropped rather than left to show as pending. Both writes are given
+ * a bounded wait, so a stalled store cannot hold a send or its error.
  */
 async function submitRecorded(
   wallet: SyncedWallet,
@@ -827,11 +843,11 @@ async function submitRecorded(
   record: (hash: string) => SubmittedTx,
 ): Promise<string> {
   const hash = hashOrNull(transaction);
-  if (hash) await noteSubmitted(network.id, walletName, record(hash));
+  if (hash) await settledWithin(noteSubmitted(network.id, walletName, record(hash)), RECORD_WAIT_MS);
   try {
     return await submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, transaction));
   } catch (error) {
-    if (hash) await forgetIfNeverSent(wallet, network.id, walletName, hash);
+    if (hash) await settledWithin(forgetIfNeverSent(wallet, network.id, walletName, hash), RECORD_WAIT_MS);
     throw error;
   }
 }
@@ -1300,7 +1316,7 @@ export async function activityGet(
   const store = new IdbSyncStateStore();
   const submissions = await loadSubmissions(store, network.id, walletName);
   const { entries: merged, prune } = mergeSubmissions(
-    deriveActivity(entries, ownAddress),
+    deriveActivity(withoutUnsentRejections(entries, submissions), ownAddress),
     submissions,
     Date.now(),
   );

@@ -10,6 +10,7 @@ import {
   mergeSubmissions,
   recordSubmission,
   submissionsKey,
+  withoutUnsentRejections,
   type SubmittedTx,
 } from '../lib/offscreen/submissions';
 
@@ -276,6 +277,32 @@ describe('submission storage', () => {
     expect(await loadSubmissions(store, 'devnet', 'alice')).toHaveLength(1);
   });
 
+  it('fails the write when the read fails, leaving the stored records alone', async () => {
+    const store = new MemoryStore();
+    await recordSubmission(store, 'devnet', 'alice', submission({}));
+    const get = store.get.bind(store);
+    store.get = async () => {
+      throw new Error('read failed');
+    };
+
+    await expect(forgetSubmissions(store, 'devnet', 'alice', ['b'.repeat(64)])).rejects.toThrow('read failed');
+    await expect(
+      recordSubmission(store, 'devnet', 'alice', submission({ hash: 'c'.repeat(64) })),
+    ).rejects.toThrow('read failed');
+
+    store.get = get;
+    expect((await loadSubmissions(store, 'devnet', 'alice')).map((tx) => tx.hash)).toEqual(['a'.repeat(64)]);
+  });
+
+  it('writes over a corrupted payload instead of failing', async () => {
+    const store = new MemoryStore();
+    await store.put(submissionsKey('devnet', 'alice'), '{not json');
+
+    await recordSubmission(store, 'devnet', 'alice', submission({}));
+
+    expect(await loadSubmissions(store, 'devnet', 'alice')).toHaveLength(1);
+  });
+
   it('treats a corrupted payload as empty', async () => {
     const store = new MemoryStore();
     await store.put(submissionsKey('devnet', 'alice'), '{not json');
@@ -285,6 +312,46 @@ describe('submission storage', () => {
   it('keys submissions per wallet and network', () => {
     expect(submissionsKey('devnet', 'alice')).not.toBe(submissionsKey('preprod', 'alice'));
     expect(submissionsKey('devnet', 'alice')).not.toBe(submissionsKey('devnet', 'bob'));
+  });
+});
+
+describe('withoutUnsentRejections', () => {
+  const rejected = (hash: string, identifiers?: string[]) => ({
+    hash,
+    ...(identifiers ? { identifiers } : {}),
+    lifecycle: { status: 'rejected' },
+  });
+
+  it('drops a rejection no submission stands behind, as a fee estimate leaves', () => {
+    const entries = [rejected('e'.repeat(64)), rejected('a'.repeat(64))];
+
+    expect(withoutUnsentRejections(entries, [submission({})])).toEqual([rejected('a'.repeat(64))]);
+  });
+
+  it('keeps a rejection matched by the submitted transaction hash or an identifier', () => {
+    const byTransactionHash = rejected('b'.repeat(64));
+    const byIdentifier = rejected('c'.repeat(64), ['d'.repeat(64)]);
+    const submissions = [
+      submission({ hash: 'facade-id', transactionHash: 'b'.repeat(64) }),
+      submission({ hash: 'd'.repeat(64) }),
+    ];
+
+    expect(withoutUnsentRejections([byTransactionHash, byIdentifier], submissions)).toEqual([
+      byTransactionHash,
+      byIdentifier,
+    ]);
+  });
+
+  it('keeps every entry that is not a wallet-recorded rejection', () => {
+    const entries = [
+      { hash: '1'.repeat(64), lifecycle: { status: 'pending' } },
+      { hash: '2'.repeat(64), lifecycle: { status: 'finalized' } },
+      { hash: '3'.repeat(64) },
+      // The chain's own failure verdict stands whatever the lifecycle says.
+      { hash: '4'.repeat(64), status: 'FAILURE', lifecycle: { status: 'rejected' } },
+    ];
+
+    expect(withoutUnsentRejections(entries, [])).toEqual(entries);
   });
 });
 

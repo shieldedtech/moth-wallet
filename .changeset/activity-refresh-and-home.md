@@ -11,3 +11,6 @@ either is recorded, keeps the amount and recipient on the row, and dates it, for
 transactions a dApp submits as well. Home always shows Recent activity with "See
 all", and a failed read of the feed is retried. Deregistering from DUST generation
 now shows "proving" while its proof is made.
+
+A fee estimate no longer leaves a failed row in the feed: a rejection is shown only
+for a transaction the wallet actually submitted.
