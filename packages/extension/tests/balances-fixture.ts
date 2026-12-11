@@ -50,6 +50,8 @@ export function makeBalances({
       numUtxos: limit > 0n ? 1 : 0,
       registered,
       registeredNight: registeredNight ?? (registered ? night : 0n),
+      walletLimit: registered ? limit : 0n,
+      externalLimit: registered ? 0n : limit,
       newestRegisteredAt,
     },
     syncProgress: {

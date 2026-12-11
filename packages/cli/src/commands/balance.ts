@@ -40,6 +40,17 @@ interface BalanceResult {
       readonly unshieldedReserved: string; // raw STARS
     };
     readonly dust: string; // raw SPECK
+    /**
+     * Where the DUST capacity comes from, or null when the wallet reports no
+     * generation. `fromOtherSources` is generated to this wallet by NIGHT it
+     * does not hold, such as cNIGHT registered on Cardano.
+     */
+    readonly dustGeneration: {
+      readonly capacity: string; // raw SPECK
+      readonly fromWalletNight: string; // raw SPECK
+      readonly fromOtherSources: string; // raw SPECK
+      readonly walletNightRegistered: string; // raw STARS
+    } | null;
     readonly otherTokens: ReadonlyArray<{
       readonly tokenId: string;
       readonly type: 'unshielded' | 'shielded';
@@ -143,6 +154,14 @@ export default class Balance extends BaseCommand {
             unshieldedReserved: split.reserved.toString(),
           },
           dust: b.dust.toString(),
+          dustGeneration: b.dustGeneration
+            ? {
+                capacity: b.dustGeneration.limit.toString(),
+                fromWalletNight: b.dustGeneration.walletLimit.toString(),
+                fromOtherSources: b.dustGeneration.externalLimit.toString(),
+                walletNightRegistered: b.dustGeneration.registeredNight.toString(),
+              }
+            : null,
           otherTokens,
         },
         ...(flags.coins
@@ -177,6 +196,12 @@ export default class Balance extends BaseCommand {
       this.log(`  total:      ${formatBalance(totalNight, NIGHT_DENOMINATION)}  (${totalNight.toString()} STARS)`);
       this.log('');
       this.log(`DUST:     ${b.dust.toString()} SPECK`);
+      const generation = result.balances.dustGeneration;
+      if (generation && generation.capacity !== '0') {
+        this.log(`  capacity:           ${generation.capacity} SPECK`);
+        this.log(`    from wallet NIGHT:  ${generation.fromWalletNight}  (${formatBalance(b.dustGeneration?.registeredNight ?? 0n, NIGHT_DENOMINATION)} NIGHT registered)`);
+        this.log(`    from elsewhere:     ${generation.fromOtherSources}  (cNIGHT on Cardano, or NIGHT in another wallet)`);
+      }
       if (otherTokens.length > 0) {
         this.log('');
         this.log('Other tokens:');
