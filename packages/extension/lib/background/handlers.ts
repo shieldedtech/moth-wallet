@@ -123,7 +123,7 @@ export async function lockNow(): Promise<void> {
 
 /**
  * Auto-lock tick, invoked by the alarm. Locks the wallet once the configured
- * inactivity window has elapsed. Skips demo mode and defers while a transaction
+ * inactivity window has elapsed. Skips "Never lock" and defers while a transaction
  * op is running — locking drops the seed and must never interrupt one; the next
  * tick (≤1 min later) retries. A pending approval does not defer it: it is
  * rejected, so a dApp cannot keep the wallet open by leaving one unanswered.
@@ -135,7 +135,7 @@ export async function enforceAutoLock(): Promise<void> {
     return;
   }
   const { autoLockMinutes } = await getSettings();
-  if (autoLockMinutes === null) return; // demo mode — never expires
+  if (autoLockMinutes === null) return; // "Never lock" — never expires
   if (hasOpsInFlight()) return; // don't lock mid-operation; wait for the next tick
   const lastActivityAt = await getLastActivity();
   const lastUserActivityAt = await getLastUserActivity();
