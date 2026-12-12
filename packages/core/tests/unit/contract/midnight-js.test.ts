@@ -2,7 +2,7 @@
 // era an artifact is placed on, and providers that carry either era's transactions.
 
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -22,6 +22,7 @@ import {
   type ZKConfigProvider,
 } from '@midnight-ntwrk/midnight-js/types';
 import {contractEraOf, loadMidnightJs, openContract} from '../../../src/contract/midnight-js.js';
+import {bridgeMaintenanceAuthority} from '../../../src/contract/runtime-bridge.js';
 import {makeContractWalletProviders} from '../../../src/contract/wallet-provider.js';
 import {bundledContractBuild} from '../../../src/contract/bundled.js';
 import {createProofProvider, setWasmProvingProviderFactory} from '../../../src/proof/provider.js';
@@ -117,6 +118,47 @@ describe('loadMidnightJs', () => {
     const root = await projectWithBarrel('on-4', '4.1.1');
     await expect(loadMidnightJs(root)).rejects.toThrow(WalletError);
     await expect(loadMidnightJs(root)).rejects.toThrow(/midnight-js 4\.1\.1, and moth runs contracts with midnight-js 5/);
+  });
+
+  /** Stand-ins for midnight-js 5 and its providers, enough to resolve and load. As in
+   *  the real package the subpaths live under dist/, reachable only through `exports`. */
+  async function installMidnightJs(root: string): Promise<void> {
+    const scope = join(root, 'node_modules', '@midnight-ntwrk');
+    const subpaths = ['contracts', 'types', 'protocol/v9'];
+    await mkdir(join(scope, 'midnight-js', 'dist', 'protocol'), {recursive: true});
+    await writeFile(
+      join(scope, 'midnight-js', 'package.json'),
+      JSON.stringify({
+        name: '@midnight-ntwrk/midnight-js',
+        version: '5.0.1',
+        type: 'module',
+        exports: Object.fromEntries([['./package.json', './package.json'], ...subpaths.map((sub) => [`./${sub}`, `./dist/${sub}.js`])]),
+      }),
+    );
+    for (const sub of subpaths) await writeFile(join(scope, 'midnight-js', 'dist', `${sub}.js`), 'export {};\n');
+    for (const provider of ['node-zk-config', 'indexer-public-data', 'level-private-state', 'http-client-proof']) {
+      const dir = join(scope, `midnight-js-${provider}-provider`);
+      await mkdir(dir, {recursive: true});
+      await writeFile(join(dir, 'package.json'), JSON.stringify({name: `@midnight-ntwrk/midnight-js-${provider}-provider`, type: 'module', main: 'index.js'}));
+      await writeFile(join(dir, 'index.js'), 'export {};\n');
+    }
+  }
+
+  // Node remembers a package it looked for and did not find, so a daemon that ran a
+  // contract before `npm install` added midnight-js cannot load it until it restarts.
+  it('asks for a restart when midnight-js was installed after the process looked for it', async () => {
+    // A project that already has node_modules, as one with compact-runtime does.
+    const root = join(scratch, 'installed-late');
+    await mkdir(join(root, 'node_modules'), {recursive: true});
+    expect((await loadMidnightJs(root)).projectRoot).toBeUndefined();
+
+    await installMidnightJs(root);
+    await expect(loadMidnightJs(root)).rejects.toThrow(/installed after this moth process started.*Restart `moth daemon serve` or the TUI/);
+
+    // The same install, never looked for before, loads.
+    const fresh = join(scratch, 'installed-first');
+    await installMidnightJs(fresh);
+    expect((await loadMidnightJs(fresh)).projectRoot).toBe(fresh);
   });
 
   it("refuses a midnight-js 5 project without the provider packages, rather than mixing in moth's", async () => {
@@ -408,5 +450,69 @@ describe('openContract', () => {
     for (const era of ERAS) {
       expect(() => assertProvidersSupportEra(era, session.providers)).not.toThrow();
     }
+  });
+
+  // A project with its own compact-runtime but no midnight-js runs on moth's midnight-js,
+  // whose maintenance authority its contract's runtime refuses until the deploy bridges it.
+  it('deploys a ledger-9 contract from a project with compact-runtime but no midnight-js', async () => {
+    const project = join(home, 'runtime-only');
+    const modules = join(project, 'node_modules');
+    const fromCore = (path: string) => join(CORE_PACKAGE_DIR, '..', '..', 'node_modules', path);
+    for (const pkg of ['@midnight-ntwrk/compact-runtime', '@midnightntwrk/onchain-runtime-v4']) {
+      await cp(fromCore(pkg), join(modules, pkg), {recursive: true});
+    }
+    await symlink(fromCore('object-inspect'), join(modules, 'object-inspect'));
+    const artifactPath = join(project, 'contracts', 'managed');
+    await cp(MOTH_FT_LEDGER9, artifactPath, {recursive: true});
+
+    const session = await openContract({
+      ...common,
+      artifactPath,
+      projectDir: project,
+      network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+    });
+    expect(session.midnightJs.projectRoot).toBeUndefined();
+    const {contracts} = session.midnightJs;
+    const {providers} = session;
+    const deploy = () =>
+      contracts.createUnprovenDeployTxFromVerifierKeys(
+        providers.zkConfigProvider,
+        common.coinPublicKey,
+        {compiledContract: session.compiledContract},
+        common.encryptionPublicKey,
+        providers.config,
+      );
+
+    await expect(deploy()).rejects.toThrow(/maintenance authority/);
+
+    const unbridge = bridgeMaintenanceAuthority(project);
+    let unsubmitted: Awaited<ReturnType<typeof deploy>>;
+    try {
+      unsubmitted = await deploy();
+    } finally {
+      unbridge();
+    }
+    const proven = await providers.proofProvider.proveTx(unsubmitted.private.unprovenTx);
+    expect(proven.era).toBe('v9');
+    expect(proven.stage).toBe('Unbound');
+
+    // After the deploy the project's contract runs against the state it wrote, unbridged.
+    const call: any = await contracts.createUnprovenCallTxFromInitialStates(
+      providers.zkConfigProvider,
+      {
+        compiledContract: session.compiledContract,
+        contractAddress: unsubmitted.public.contractAddress,
+        circuitId: 'mintUnshielded',
+        args: [{bytes: new Uint8Array(32).fill(7)}, 1_000n],
+        coinPublicKey: common.coinPublicKey,
+        initialContractState: unsubmitted.public.initialContractState,
+        ledgerParameters: SerializedLedgerParameters.fromBytes('v9', ledgerV9.LedgerParameters.initialParameters().serialize()),
+        initialZswapChainState: SerializedZswapChainState.fromBytes('v9', new ledgerV9.ZswapChainState().serialize()),
+        config: providers.config,
+      } as never,
+      common.encryptionPublicKey,
+    );
+    expect(call.private.unprovenTx.era).toBe('v9');
+    expect(call.private.result).toHaveLength(32);
   });
 });

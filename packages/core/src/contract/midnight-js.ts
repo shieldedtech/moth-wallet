@@ -97,6 +97,26 @@ async function ownMidnightJs(): Promise<MidnightJs> {
 }
 
 /**
+ * Resolves `spec` in the project, naming a restart as the fix when the package is on
+ * disk but this process cannot see it. Node remembers a package it once looked for and
+ * did not find, so a long-running daemon or TUI misses midnight-js installed after it
+ * started (the package resolves, its subpaths do not) until it restarts.
+ */
+function resolveFreshlyInstalled(projectRequire: NodeJS.Require, projectRoot: string, spec: string): string {
+  try {
+    return projectRequire.resolve(spec);
+  } catch (err) {
+    const name = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+    if (!existsSync(join(projectRoot, 'node_modules', name, 'package.json'))) throw err;
+    throw new WalletError(
+      'INVALID_INPUT',
+      `${name} in ${projectRoot} was installed after this moth process started, and the process cannot ` +
+        `load it until it restarts. Restart \`moth daemon serve\` or the TUI, and try again.`,
+    );
+  }
+}
+
+/**
  * The midnight-js a contract under `projectRoot` runs on: the project's own copy
  * when it has one, else moth's. A project copy must be 5.x and carry the
  * provider packages too, since a provider from another copy makes handles the
@@ -120,12 +140,14 @@ export async function loadMidnightJs(projectRoot: string): Promise<MidnightJs> {
         `contracts with midnight-js 5. Upgrade the project to midnight-js 5.0.0.`,
     );
   }
+  const resolve = (spec: string) => resolveFreshlyInstalled(projectRequire, projectRoot, spec);
   const resolved = new Map<string, string>();
   const missing: string[] = [];
   for (const spec of PROVIDER_PACKAGES) {
     try {
-      resolved.set(spec, projectRequire.resolve(spec));
-    } catch {
+      resolved.set(spec, resolve(spec));
+    } catch (err) {
+      if (err instanceof WalletError) throw err;
       missing.push(spec);
     }
   }
@@ -141,9 +163,9 @@ export async function loadMidnightJs(projectRoot: string): Promise<MidnightJs> {
     projectRoot,
     version,
     (await Promise.all([
-      load(projectRequire.resolve('@midnight-ntwrk/midnight-js/contracts')),
-      load(projectRequire.resolve('@midnight-ntwrk/midnight-js/types')),
-      load(projectRequire.resolve('@midnight-ntwrk/midnight-js/protocol/v9')),
+      load(resolve('@midnight-ntwrk/midnight-js/contracts')),
+      load(resolve('@midnight-ntwrk/midnight-js/types')),
+      load(resolve('@midnight-ntwrk/midnight-js/protocol/v9')),
       ...PROVIDER_PACKAGES.map((spec) => load(resolved.get(spec)!)),
     ])) as Parameters<typeof assemble>[2],
   );
