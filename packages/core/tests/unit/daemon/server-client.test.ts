@@ -103,6 +103,31 @@ describe('startDaemon + connectDaemon end-to-end', () => {
     client!.close();
   });
 
+  // A deploy wraps the SDK's error and keeps the cause only in `originalStack`; the
+  // client sees the message alone, so the daemon's log is where the cause survives.
+  it("logs a failed handler's original stack, and sends the client only the message", async () => {
+    const logged: string[] = [];
+    daemon = await startDaemon({
+      socketPath,
+      daemonVersion: 't',
+      onLog: (_level, msg) => logged.push(msg),
+      handlers: {
+        deploy: () => {
+          const err = new Error('Deploy failed: retries exhausted');
+          (err as Error & {originalStack?: string}).originalStack = 'Error: Premature close\n    at node-fetch';
+          throw err;
+        },
+      },
+    });
+    const client = await connectDaemon(socketPath);
+    const rejection = await client!.call('deploy').catch((e: unknown) => e);
+    client!.close();
+
+    expect(rejection).toMatchObject({code: 'INTERNAL_ERROR', message: 'Deploy failed: retries exhausted'});
+    expect(JSON.stringify(rejection)).not.toContain('Premature close');
+    expect(logged.some((line) => line.includes('method deploy stack:') && line.includes('Premature close'))).toBe(true);
+  });
+
   it('preserves the handler-thrown DaemonProtocolError code on the wire', async () => {
     // Without this, clients can't distinguish UNAUTHORIZED / INVALID_PARAMS
     // / etc. from a generic crash — the L3 modal would always look like an
