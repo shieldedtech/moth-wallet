@@ -3408,6 +3408,7 @@ __metadata:
     dotenv: "npm:17.4.2"
     ink: "npm:^7.0.1"
     typescript: "npm:^5.5.0"
+    undici: "npm:^8.14.1"
     vitest: "npm:^5.0.1"
   bin:
     moth: ./dist/index.js
@@ -10021,6 +10022,13 @@ __metadata:
   version: 8.9.0
   resolution: "undici-types@npm:8.9.0"
   checksum: 10c0/51c712c20c087368f62c6fc0f2bc49fa76bfe5dec28ff01584bb677ff29b0622569783c02d43e151143808c48c0503f804093bd2c491b10f2a830138034cb451
+  languageName: node
+  linkType: hard
+
+"undici@npm:^8.14.1":
+  version: 8.14.1
+  resolution: "undici@npm:8.14.1"
+  checksum: 10c0/ce604ad22d8387b49a97d4e264f7ced1ec8468129baed6da7a9787ee5c90738726d6f14cfc70b983e23c4911df9c6b2f5b4a321ee85520598c0f755e01692d76
   languageName: node
   linkType: hard
 

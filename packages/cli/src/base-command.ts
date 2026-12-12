@@ -23,6 +23,20 @@ import { createTimingRecorder, createFileTimingStore, mothHome, type TimingRecor
 import { join } from 'node:path';
 import { FilesystemStorageAdapter } from '@shieldedtech/moth-wallet';
 
+/**
+ * A hint for node-fetch 2 failing to read a response on Node 26, which reads
+ * like a flaky server. fetch-hook.ts routes midnight-js around it, so this is
+ * for a copy of node-fetch the hook does not reach.
+ */
+export function unreadableResponseHint(message: string, nodeVersion = process.versions.node): string | undefined {
+  if (!message.includes('Invalid response body') || !message.includes('Premature close')) return undefined;
+  if (Number(nodeVersion.split('.')[0]) < 26) return undefined;
+  return (
+    `This is not the server failing: node-fetch 2, which midnight-js fetches through, cannot read a response ` +
+    `on Node 26 or later (this is Node ${nodeVersion}). Use Node 24, as in the repository's .nvmrc.`
+  );
+}
+
 /** Where the CLI's phase timings are recorded. */
 export function timingsPath(): string {
   return join(mothHome(), 'timings.json');
@@ -652,7 +666,7 @@ export abstract class BaseCommand extends Command {
   }
 
   protected outputError(category: WalletErrorCategory, message: string, hint?: string): void {
-    process.stderr.write(formatError(category, message, this.outputFormat, hint) + '\n');
+    process.stderr.write(formatError(category, message, this.outputFormat, hint ?? unreadableResponseHint(message)) + '\n');
   }
 
   protected async catch(err: Error & { exitCode?: number }): Promise<unknown> {
