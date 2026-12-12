@@ -35,7 +35,8 @@
     "@shieldedtech/moth-tui": "^0.16.1",
     "@shieldedtech/moth-wallet": "^0.16.1",
     "dotenv": "17.4.2",
-    "ink": "^7.0.1"
+    "ink": "^7.0.1",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",

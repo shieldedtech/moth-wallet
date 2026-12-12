@@ -22,16 +22,16 @@ import { join } from 'node:path';
 import { FilesystemStorageAdapter } from '@shieldedtech/moth-wallet';
 
 /**
- * A hint for node-fetch 2 failing to read a compressed response, which reads
- * like a flaky indexer. fetch-hook.ts routes midnight-js around it, so this is
+ * A hint for node-fetch 2 failing to read a response on Node 26, which reads
+ * like a flaky server. fetch-hook.ts routes midnight-js around it, so this is
  * for a copy of node-fetch the hook does not reach.
  */
 export function unreadableResponseHint(message: string, nodeVersion = process.versions.node): string | undefined {
   if (!message.includes('Invalid response body') || !message.includes('Premature close')) return undefined;
   if (Number(nodeVersion.split('.')[0]) < 26) return undefined;
   return (
-    `This is not the indexer failing: node-fetch 2 cannot read compressed responses on Node 26 or later ` +
-    `(this is Node ${nodeVersion}). Use Node 24, as in the repository's .nvmrc.`
+    `This is not the server failing: node-fetch 2, which midnight-js fetches through, cannot read a response ` +
+    `on Node 26 or later (this is Node ${nodeVersion}). Use Node 24, as in the repository's .nvmrc.`
   );
 }
 
