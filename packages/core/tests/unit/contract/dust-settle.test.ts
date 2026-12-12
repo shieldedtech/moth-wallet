@@ -19,7 +19,13 @@ import {
   waitForDustChange,
   type ContractWalletProviderOptions,
 } from '../../../src/contract/wallet-provider.js';
-import {MAX_CONSECUTIVE_FAILURES, runInsertBatch, type BatchEntryResult} from '../../../src/contract/maintenance.js';
+import {
+  boundIndexerWatchToKey,
+  checkKeySubmission,
+  MAX_CONSECUTIVE_FAILURES,
+  runInsertBatch,
+  type BatchEntryResult,
+} from '../../../src/contract/maintenance.js';
 import {TimeoutError} from '../../../src/types/errors.js';
 import {finalizedTransaction, unboundTransaction} from '../../helpers/ledger-transactions.js';
 
@@ -45,6 +51,7 @@ async function walletWithDust(opts: {coins?: number; syncLagMs: ReadonlyArray<nu
   let lastBooked: Coin | undefined;
   let balances = 0;
   let submits = 0;
+  let reverts = 0;
   const state$ = new BehaviorSubject<unknown>(null);
   const emit = () => state$.next({dust: {availableCoins: [...available], pendingCoins: [...pending]}});
   const release = (booked: Coin) => {
@@ -71,7 +78,15 @@ async function walletWithDust(opts: {coins?: number; syncLagMs: ReadonlyArray<nu
     },
     signRecipe: async (recipe: unknown) => recipe,
     finalizeRecipe: async () => ({serialize: () => finalized.serialize()}),
-    revert: async () => undefined,
+    // Releasing a transaction that was never submitted gives its booked coin back.
+    revert: async () => {
+      reverts++;
+      if (lastBooked && pending.includes(lastBooked)) {
+        pending = pending.filter((c) => c !== lastBooked);
+        available = [...available, lastBooked];
+        emit();
+      }
+    },
     submitTransaction: async () => {
       const booked = lastBooked!;
       const lag = opts.syncLagMs[submits++];
@@ -79,7 +94,7 @@ async function walletWithDust(opts: {coins?: number; syncLagMs: ReadonlyArray<nu
       return 'tx-id';
     },
   } as unknown as WalletFacade;
-  return {facade, balances: () => balances, submits: () => submits};
+  return {facade, balances: () => balances, submits: () => submits, reverts: () => reverts};
 }
 
 /** Balances and submits one contract transaction, as a midnight-js insert does. */
@@ -150,6 +165,21 @@ describe('contract balancing right after another transaction', () => {
     expect(wallet.submits()).toBe(2);
   });
 
+  // One coin back before the first read, another still booked: the returned coin is
+  // part of what the wallet shows when first read, so only a comparison with the coins
+  // before the attempt sees it.
+  it('balances again when one of two booked coins came back before the wallet was read', async () => {
+    const wallet = await walletWithDust({coins: 2, syncLagMs: [null, null], releaseBeforeShortfall: true});
+    const send = await sendThrough(wallet.facade, 500);
+    await send();
+    await send();
+
+    const started = Date.now();
+    await send();
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(wallet.submits()).toBe(3);
+  });
+
   it('fails a real shortfall at once, with nothing in flight to wait for', async () => {
     const wallet = await walletWithDust({coins: 0, syncLagMs: []});
     const send = await sendThrough(wallet.facade, 60_000);
@@ -157,8 +187,7 @@ describe('contract balancing right after another transaction', () => {
     const started = Date.now();
     await expect(send()).rejects.toThrow(/could not balance dust/);
     expect(Date.now() - started).toBeLessThan(1_000);
-    // One more try, in case the DUST came back just before the wallet was read.
-    expect(wallet.balances()).toBe(2);
+    expect(wallet.balances()).toBe(1);
   });
 
   it('gives up at the deadline with its own error, and submits nothing', async () => {
@@ -193,6 +222,22 @@ describe('contract balancing right after another transaction', () => {
 
     await expect(send()).rejects.toThrow(/abandoned/);
     expect(wallet.submits()).toBe(0);
+  });
+
+  // Left booked, a refused transaction's DUST would starve the keys after it.
+  it('releases the DUST of a transaction the pre-submit check refuses', async () => {
+    const wallet = await walletWithDust({syncLagMs: []});
+    let refuse = true;
+    const send = await sendThrough(wallet.facade, 200, {
+      beforeSubmit: () => {
+        if (refuse) throw new Error('abandoned');
+      },
+    });
+
+    await expect(send()).rejects.toThrow(/abandoned/);
+    expect(wallet.reverts()).toBe(1);
+    refuse = false;
+    await expect(send()).resolves.toBe('tx-id');
   });
 });
 
@@ -296,6 +341,111 @@ describe('runInsertBatch', () => {
     expect(result.entries[1]!.error).toMatch(/not attempted/);
   });
 
+  it('refuses a submission past the key deadline, before its timer fires', async () => {
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(1),
+      existing: new Set(),
+      keyTimeoutMs: 20,
+      insert: async () => {
+        // Block the event loop past the deadline, so the timer has not run yet.
+        const until = Date.now() + 40;
+        while (Date.now() < until);
+        checkKeySubmission();
+        return {txHash: 'tx', blockHeight: 1};
+      },
+    });
+
+    expect(result.entries[0]).toMatchObject({status: 'failed'});
+    expect(result.entries[0]!.error).toMatch(/ran out of time before its transaction was submitted/);
+    expect(result.entries[0]!.error).not.toMatch(/may still land/);
+  });
+
+  it("bounds the indexer watch by the key's remaining time", async () => {
+    const seen: Array<number | undefined> = [];
+    const publicData = {watchForTxData: async (_txId: unknown, options?: {maxWaitMs?: number}) => seen.push(options?.maxWaitMs)};
+    boundIndexerWatchToKey(publicData);
+    await publicData.watchForTxData('outside');
+    await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(1),
+      existing: new Set(),
+      keyTimeoutMs: 10_000,
+      insert: async () => {
+        await publicData.watchForTxData('tx');
+        return {txHash: 'tx', blockHeight: 1};
+      },
+    });
+
+    expect(seen[0]).toBeUndefined();
+    expect(seen[1]).toBeGreaterThan(9_000);
+    expect(seen[1]).toBeLessThanOrEqual(10_000);
+  });
+
+  it('stops on a submitted key whose failure says "already defined"', async () => {
+    const attempted: string[] = [];
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(3),
+      existing: new Set(),
+      insert: async (circuitId, _path, attempt) => {
+        attempted.push(circuitId);
+        attempt.submitted = true;
+        throw new Error('watch failed', {cause: new Error('operation already defined')});
+      },
+    });
+
+    expect(attempted).toEqual(['c0']);
+    expect(result.entries.map((e) => e.status)).toEqual(['failed', 'failed', 'failed']);
+  });
+
+  it("skips a key midnight-js finds already defined before building anything", async () => {
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(2),
+      existing: new Set(),
+      insert: async (circuitId) => {
+        if (circuitId === 'c0') throw new Error(`Circuit 'c0' is already defined for contract at address 'addr'`);
+        return {txHash: 'tx', blockHeight: 1};
+      },
+    });
+
+    expect(result.entries.map((e) => `${e.circuitId}:${e.status}`)).toEqual(['c0:skipped-existing', 'c1:inserted']);
+  });
+
+  it("keeps the DUST timeout's explanation rather than the shortfall under it", async () => {
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(1),
+      existing: new Set(),
+      insert: async () => {
+        throw new Error('balanceTx failed', {cause: new TimeoutError('DUST had not come back. Nothing was submitted.', dustShortfall())});
+      },
+    });
+
+    expect(result.entries[0]!.error).toBe('DUST had not come back. Nothing was submitted.');
+  });
+
+  it('starts no key that could not finish before the caller stops waiting', async () => {
+    const attempted: string[] = [];
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(3),
+      existing: new Set(),
+      keyTimeoutMs: 50,
+      batchDeadline: Date.now() + 70,
+      insert: async (circuitId) => {
+        attempted.push(circuitId);
+        await new Promise((r) => setTimeout(r, 30));
+        return {txHash: 'tx', blockHeight: 1};
+      },
+    });
+
+    expect(attempted).toEqual(['c0']);
+    expect(result.entries.map((e) => e.status)).toEqual(['inserted', 'failed', 'failed']);
+    expect(result.entries[1]!.error).toMatch(/not attempted: the batch would outlast the caller's wait/);
+  });
+
   it('reports every key once, even when the progress callback throws', async () => {
     const result = await runInsertBatch({
       contractAddress: 'addr',
@@ -331,19 +481,25 @@ describe('isDustShortfall', () => {
 describe('waitForDustChange', () => {
   const facadeOf = (state$: BehaviorSubject<unknown>) => ({state: () => state$.asObservable()}) as unknown as WalletFacade;
 
-  it('is idle at once when no DUST is in flight', async () => {
+  it('is idle at once when nothing changed and no DUST is in flight', async () => {
     const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [], availableCoins: []}});
-    await expect(waitForDustChange(facadeOf(state$), Date.now() + 60_000)).resolves.toBe('idle');
+    await expect(waitForDustChange(facadeOf(state$), undefined, Date.now() + 60_000)).resolves.toBe('idle');
+  });
+
+  it('is changed at once when the coins differ from before the attempt', async () => {
+    const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [coin(2)], availableCoins: [coin(3)]}});
+    const before = {pending: 2, key: 'before the attempt'};
+    await expect(waitForDustChange(facadeOf(state$), before, Date.now() + 60_000)).resolves.toBe('changed');
   });
 
   it('returns when one of two bookings clears', async () => {
     const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [coin(1), coin(2)], availableCoins: []}});
     setTimeout(() => state$.next({dust: {pendingCoins: [coin(2)], availableCoins: [coin(3)]}}), 10);
-    await expect(waitForDustChange(facadeOf(state$), Date.now() + 60_000)).resolves.toBe('changed');
+    await expect(waitForDustChange(facadeOf(state$), undefined, Date.now() + 60_000)).resolves.toBe('changed');
   });
 
   it('times out when nothing changes', async () => {
     const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [coin(1)], availableCoins: []}});
-    await expect(waitForDustChange(facadeOf(state$), Date.now() + 20)).resolves.toBe('timeout');
+    await expect(waitForDustChange(facadeOf(state$), undefined, Date.now() + 20)).resolves.toBe('timeout');
   });
 });

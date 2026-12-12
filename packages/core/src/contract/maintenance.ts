@@ -166,6 +166,8 @@ export interface InsertVerifierKeysOptions {
   onProgress?: (e: BatchEntryResult) => void;
   /** How long one key may take, from building its transaction to seeing it final. */
   timeoutMs?: number;
+  /** When the caller stops waiting, as epoch ms. A key that could not finish by then is not started. */
+  batchDeadline?: number;
 }
 
 export interface BatchEntryResult {
@@ -207,7 +209,7 @@ export async function insertVerifierKeys(options: InsertVerifierKeysOptions): Pr
 export const MAX_CONSECUTIVE_FAILURES = 3;
 
 async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<BatchInsertResult> {
-  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress, timeoutMs} =
+  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress, timeoutMs, batchDeadline} =
     options;
   // The unshielded signing secret: the pre-derived walletKeys (daemon path), else
   // derived from seedHex (in-process CLI path). D-KM-3.
@@ -241,18 +243,12 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     keystore,
     coinPublicKey,
     encryptionPublicKey: encPublicKey,
-    // The key being inserted, found through the async context so that an abandoned
-    // key's late steps still see its own attempt rather than the next key's.
     walletHooks: {
-      dustSettleDeadline: () => keyAttempts.getStore()?.deadline,
-      beforeSubmit: () => {
-        const attempt = keyAttempts.getStore();
-        if (!attempt) return;
-        if (attempt.abandoned) throw new WalletError('TIMEOUT', 'The key ran out of time before its transaction was submitted.');
-        attempt.submitted = true;
-      },
+      dustSettleDeadline: () => currentKeyAttempt()?.deadline,
+      beforeSubmit: checkKeySubmission,
     },
   });
+  boundIndexerWatchToKey(providers.publicDataProvider);
 
   // Pre-query existing operations once if skip-existing is requested.
   let existingOps = new Set<string>();
@@ -279,7 +275,8 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     existing: existingOps,
     onProgress,
     keyTimeoutMs: timeoutMs,
-    insert: (circuitId, verifierKeyPath, attempt) => keyAttempts.run(attempt, async () => {
+    batchDeadline,
+    insert: async (circuitId, verifierKeyPath) => {
       const vkBytes = readFileSync(resolvePath(verifierKeyPath));
       const verifierKey = midnightJs.types.createVerifierKey(new Uint8Array(vkBytes));
       const result = await (midnightJs.contracts.submitInsertVerifierKeyTx as any)(
@@ -293,7 +290,7 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
         txHash: result?.public?.txId ?? result?.txId ?? '',
         blockHeight: result?.public?.blockHeight ?? result?.blockHeight ?? null,
       };
-    }),
+    },
   });
 }
 
@@ -307,7 +304,40 @@ export interface KeyAttempt {
   abandoned: boolean;
 }
 
+// The key being inserted, found through the async context so that an abandoned key's
+// late steps see their own attempt rather than the next key's.
 const keyAttempts = new AsyncLocalStorage<KeyAttempt>();
+
+/** The batch key whose insert is running in this async context, if any. */
+export function currentKeyAttempt(): KeyAttempt | undefined {
+  return keyAttempts.getStore();
+}
+
+/** Refuses the submission of a key past its deadline; marks one that goes ahead as submitted. */
+export function checkKeySubmission(): void {
+  const attempt = keyAttempts.getStore();
+  if (!attempt) return;
+  // The deadline itself, not only the timer, which may not have fired yet.
+  if (attempt.abandoned || Date.now() >= attempt.deadline) {
+    attempt.abandoned = true;
+    throw new WalletError('TIMEOUT', 'The key ran out of time before its transaction was submitted.');
+  }
+  attempt.submitted = true;
+}
+
+/**
+ * midnight-js waits for the indexer's record with no limit unless given one, so inside a
+ * batch key the wait, and the indexer poll with it, ends at the key's deadline.
+ */
+export function boundIndexerWatchToKey(publicData: {watchForTxData: (txId: any, options?: {maxWaitMs?: number}) => Promise<any>}): void {
+  const watchForTxData = publicData.watchForTxData.bind(publicData);
+  publicData.watchForTxData = (txId, options) => {
+    const attempt = keyAttempts.getStore();
+    if (!attempt) return watchForTxData(txId, options);
+    const maxWaitMs = Math.min(2_147_483_647, Math.max(1, Math.ceil(attempt.deadline - Date.now())));
+    return watchForTxData(txId, {...options, maxWaitMs});
+  };
+}
 
 /** How long one key may take when the caller sets no timeout. */
 export const DEFAULT_KEY_TIMEOUT_MS = 120_000;
@@ -324,6 +354,8 @@ export async function runInsertBatch(args: {
   insert: (circuitId: string, verifierKeyPath: string, attempt: KeyAttempt) => Promise<{txHash: string; blockHeight: number | null}>;
   onProgress?: (e: BatchEntryResult) => void;
   keyTimeoutMs?: number;
+  /** When the caller stops waiting, as epoch ms. */
+  batchDeadline?: number;
 }): Promise<BatchInsertResult> {
   const {contractAddress, entries, existing, insert} = args;
   const keyTimeoutMs = args.keyTimeoutMs ?? DEFAULT_KEY_TIMEOUT_MS;
@@ -351,6 +383,11 @@ export async function runInsertBatch(args: {
       continue;
     }
 
+    // A key that could not finish before the caller stops waiting would run on unseen.
+    if (args.batchDeadline !== undefined && Date.now() + keyTimeoutMs > args.batchDeadline) {
+      notAttempted(i, 'the batch would outlast the caller\'s wait; rerun with --skip-existing for the rest');
+      break;
+    }
     const attempt: KeyAttempt = {deadline: Date.now() + keyTimeoutMs, submitted: false, abandoned: false};
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outOfTime = new Promise<never>((_, reject) => {
@@ -361,7 +398,7 @@ export async function runInsertBatch(args: {
     });
     let outcome: {txHash: string; blockHeight: number | null} | {error: unknown};
     try {
-      outcome = await Promise.race([insert(circuitId, verifierKeyPath, attempt), outOfTime]);
+      outcome = await Promise.race([keyAttempts.run(attempt, () => insert(circuitId, verifierKeyPath, attempt)), outOfTime]);
     } catch (error) {
       outcome = {error};
     } finally {
@@ -375,16 +412,17 @@ export async function runInsertBatch(args: {
     }
 
     const msg = causeMessage(outcome.error);
-    if (/already defined/i.test(msg)) {
-      record({circuitId, status: 'skipped-existing', error: msg});
-      continue;
-    }
     // A key whose transaction reached the node may still land. The next key would sign
     // with the same authority counter, so the batch stops until that one settles.
     if (attempt.submitted) {
       record({circuitId, status: 'failed', error: `${msg} (its transaction was submitted and may still land)`});
       notAttempted(i + 1, `the transaction for ${circuitId} may still land; once it settles, rerun with --skip-existing`);
       break;
+    }
+    // midnight-js's own check, before building anything, that the circuit has a key.
+    if (/^Circuit '.*' is already defined for contract at address/.test((outcome.error as Error)?.message ?? '')) {
+      record({circuitId, status: 'skipped-existing', error: msg});
+      continue;
     }
     record({circuitId, status: 'failed', error: msg});
     // Nothing was submitted, so the next key reads the same counter. A run of
@@ -398,8 +436,14 @@ export async function runInsertBatch(args: {
   return {contractAddress, total: entries.length, ...counts, entries: results};
 }
 
-/** The innermost message of an SDK error chain, where the actual cause is. */
+/**
+ * The message that explains a failure: moth's own error where the chain has one, since
+ * it already says what happened, else the innermost SDK message, where the cause is.
+ */
 function causeMessage(err: any): string {
+  for (let cur = err, i = 0; i < 8 && cur; i++, cur = cur.cause) {
+    if (cur instanceof WalletError) return cur.message;
+  }
   let msg = err?.message ?? String(err);
   let cur = err?.cause;
   for (let i = 0; i < 8 && cur; i++) {

@@ -27,6 +27,9 @@ interface BatchResult {
   entries: BatchEntryResult[];
 }
 
+
+/** Time left for the daemon's reply to arrive after its last key. */
+const REPLY_MARGIN_MS = 30_000;
 export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
   static override description =
     'Insert multiple verifier keys on a deployed contract through the running TUI daemon (Level 1 batching — one tx per VK, shared wallet sync). Use for staged deployment of contracts whose verifier-key payload would exceed the per-tx block weight cap.';
@@ -120,6 +123,8 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
           artifactPath,
           projectDir: flags['project-dir'] ? resolve(flags['project-dir']) : undefined,
           skipExisting: flags['skip-existing'],
+          // The daemon starts no key it could not finish before this command stops waiting.
+          budgetSec: Math.max(1, Math.floor((flags['timeout-ms'] - REPLY_MARGIN_MS) / 1000)),
         },
         {timeoutMs: flags['timeout-ms']},
       );

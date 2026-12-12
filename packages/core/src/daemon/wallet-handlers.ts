@@ -1067,6 +1067,8 @@ export function buildWalletHandlers(deps: WalletHandlerDeps): Record<string, Rpc
 
     insertVerifierKeysBatch: async (rawParams: unknown, ctx: ConnectionContext): Promise<DaemonInsertVerifierKeysBatchResult> => {
       const params = parseInsertVerifierKeysBatchParams(rawParams);
+      // Counted from receipt, so time spent awaiting approval comes out of it too.
+      const batchDeadline = params.budgetSec ? Date.now() + params.budgetSec * 1000 : undefined;
       const {facade, walletKeys} = requireReady();
 
       const artifactAbs = resolvePath(params.artifactPath);
@@ -1116,6 +1118,7 @@ export function buildWalletHandlers(deps: WalletHandlerDeps): Record<string, Rpc
             projectDir: params.projectDir ? resolvePath(params.projectDir) : undefined,
             skipExisting: params.skipExisting,
             timeoutMs: params.timeoutSec ? params.timeoutSec * 1000 : 120_000,
+            batchDeadline,
             onProgress: (e) =>
               log(
                 e.status === 'failed' ? 'warn' : 'info',

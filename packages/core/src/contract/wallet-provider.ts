@@ -55,7 +55,12 @@ export function isDustShortfall(err: unknown): boolean {
 }
 
 /** The wallet's DUST coins, as far as a change to them matters for balancing. */
-function dustSnapshot(state: any): {pending: number; key: string} {
+export interface DustSnapshot {
+  readonly pending: number;
+  readonly key: string;
+}
+
+function dustSnapshot(state: any): DustSnapshot {
   const pending: readonly any[] = state?.dust?.pendingCoins ?? [];
   const available: readonly any[] = state?.dust?.availableCoins ?? [];
   const id = (c: any) => String(c?.token?.nonce ?? '');
@@ -66,17 +71,36 @@ function dustSnapshot(state: any): {pending: number; key: string} {
 }
 
 /**
- * After a DUST shortfall: `idle` when no DUST is held by an in-flight transaction,
- * `changed` once the wallet's DUST coins change (one released coin may already be
- * enough, so this does not wait for all of them), `timeout` at the deadline.
+ * The wallet's DUST coins now. The facade replays its current state, so this answers at
+ * once; when it cannot be read, a shortfall is compared from the first read after it.
  */
-export async function waitForDustChange(facade: WalletFacade, deadline: number): Promise<'idle' | 'changed' | 'timeout'> {
+async function readDust(facade: WalletFacade, withinMs: number): Promise<DustSnapshot | undefined> {
+  try {
+    return dustSnapshot(await Rx.firstValueFrom((facade.state() as Rx.Observable<any>).pipe(Rx.timeout({first: withinMs}))));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * After a DUST shortfall, compared with the coins as they were before the failed
+ * attempt: `changed` as soon as they differ, which may already be the case when the
+ * wallet is first read; `idle` when nothing changed and nothing is in flight, so the
+ * shortfall is real; `timeout` at the deadline.
+ */
+export async function waitForDustChange(
+  facade: WalletFacade,
+  before: DustSnapshot | undefined,
+  deadline: number,
+): Promise<'idle' | 'changed' | 'timeout'> {
   const state$ = facade.state() as Rx.Observable<any>;
   const left = () => Math.max(0, deadline - Date.now());
   try {
-    const start = dustSnapshot(await Rx.firstValueFrom(state$.pipe(Rx.timeout({first: left()}))));
-    if (start.pending === 0) return 'idle';
-    await Rx.firstValueFrom(state$.pipe(Rx.filter((s) => dustSnapshot(s).key !== start.key), Rx.timeout({first: left()})));
+    const now = dustSnapshot(await Rx.firstValueFrom(state$.pipe(Rx.timeout({first: left()}))));
+    const since = before ?? now;
+    if (now.key !== since.key) return 'changed';
+    if (now.pending === 0) return 'idle';
+    await Rx.firstValueFrom(state$.pipe(Rx.filter((s) => dustSnapshot(s).key !== since.key), Rx.timeout({first: left()})));
     return 'changed';
   } catch (err) {
     if (err instanceof Rx.TimeoutError) return 'timeout';
@@ -118,8 +142,8 @@ export function makeContractWalletProviders(options: ContractWalletProviderOptio
     // dust view syncs it, so a shortfall waits for the wallet's DUST to change and
     // balances again. Only balancing is retried: signing and proving run once.
     let deadline: number | undefined;
-    let retriedIdle = false;
     for (;;) {
+      const before = await readDust(facade, 5_000);
       let recipe;
       try {
         recipe = await facade.balanceUnboundTransaction(facade.adoptTransaction(tx.serialize(), 'Unbound'), {
@@ -128,7 +152,7 @@ export function makeContractWalletProviders(options: ContractWalletProviderOptio
       } catch (err) {
         if (!isDustShortfall(err)) throw err;
         deadline ??= options.dustSettleDeadline?.() ?? Date.now() + DUST_SETTLE_TIMEOUT_MS;
-        const outcome = await waitForDustChange(facade, deadline);
+        const outcome = await waitForDustChange(facade, before, deadline);
         if (outcome === 'timeout') {
           throw new TimeoutError(
             'DUST spent by an earlier transaction had not come back by the deadline, so this transaction ' +
@@ -136,22 +160,23 @@ export function makeContractWalletProviders(options: ContractWalletProviderOptio
             err,
           );
         }
-        // Nothing in flight: the DUST may have come back just before the wallet was
-        // read, so balance once more; a second shortfall with nothing in flight is real.
-        if (outcome === 'idle') {
-          if (retriedIdle) throw err;
-          retriedIdle = true;
-        } else {
-          retriedIdle = false;
-        }
+        // Unchanged since the attempt, with nothing in flight: the shortfall is real.
+        if (outcome === 'idle') throw err;
         continue;
       }
       return (await proveRecipe(facade, recipe, keystore.signDataAsync)).serialize();
     }
   };
-  const submit = (tx: {serialize(): Uint8Array}): Promise<string> => {
-    options.beforeSubmit?.();
-    return facade.submitTransaction(facade.adoptTransaction(tx.serialize(), 'Finalized'));
+  const submit = async (tx: {serialize(): Uint8Array}): Promise<string> => {
+    const handle = facade.adoptTransaction(tx.serialize(), 'Finalized');
+    try {
+      options.beforeSubmit?.();
+    } catch (err) {
+      // A refused transaction still holds the DUST it was balanced with, until released.
+      await facade.revert(handle, 'not submitted').catch(() => undefined);
+      throw err;
+    }
+    return facade.submitTransaction(handle);
   };
   return {
     walletProvider: factories.createWalletProviderFromHandlers({
