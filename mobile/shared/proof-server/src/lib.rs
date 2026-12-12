@@ -137,6 +137,69 @@ mod tests {
         assert_eq!(call(None, Method::POST).await.status(), StatusCode::OK);
     }
 
+    /// Sends `GET /version` with `origin` to the server `server()` builds, the one the app runs,
+    /// allowing `allowed`, and returns the response's status line and headers, lowercased. The tests
+    /// above build their own app around `cors()`, so only these see whether `server()` applies it.
+    async fn ask_real_server(allowed: &[&str], origin: &str) -> String {
+        use std::io::{Read, Write};
+        let (srv, port) = server(0, false, WorkerPool::new(1, 1, 5.0), allowed).unwrap();
+        let handle = srv.handle();
+        actix_web::rt::spawn(srv);
+        let origin = origin.to_string();
+        let response = tokio::task::spawn_blocking(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET /version HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        })
+        .await
+        .unwrap();
+        handle.stop(false).await;
+        response.split("\r\n\r\n").next().unwrap().to_lowercase()
+    }
+
+    #[actix_web::test]
+    async fn the_real_server_refuses_foreign_origins() {
+        // Pages a DApp browser can open on loopback, and a sandboxed frame's "null".
+        for origin in [
+            "http://127.0.0.1:5175",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8765",
+            "https://localhost",
+            "null",
+        ] {
+            let head = ask_real_server(&[ENGINE_ORIGIN], origin).await;
+            assert!(head.starts_with("http/1.1 400"), "{origin}: {head}");
+            assert!(!head.contains("access-control-allow-origin"), "{origin}: {head}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn the_real_server_answers_the_engine_with_cors_headers() {
+        let head = ask_real_server(&[ENGINE_ORIGIN], ENGINE_ORIGIN).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains("access-control-allow-origin: moth://engine"), "{head}");
+    }
+
+    #[actix_web::test]
+    async fn the_real_server_allows_exactly_the_origins_it_is_given() {
+        // The app passes its own list (the engine, plus a dev origin on request), so `server()`
+        // must use the list rather than assume the engine.
+        let given = "http://allowed.test";
+        let head = ask_real_server(&[given], given).await;
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains("access-control-allow-origin: http://allowed.test"), "{head}");
+        let head = ask_real_server(&[given], ENGINE_ORIGIN).await;
+        assert!(head.starts_with("http/1.1 400"), "{head}");
+    }
+
     #[actix_web::test]
     async fn a_foreign_preflight_gets_no_permission() {
         let app = test::init_service(
