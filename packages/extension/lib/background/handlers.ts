@@ -8,6 +8,7 @@ import { browser } from 'wxt/browser';
 import { IndexerClient } from '@shieldedtech/moth-wallet/network/indexer-client';
 import {
   SUPPORTED_NETWORKS,
+  applyStoredProofServerPin,
   proverConfigsEqual,
   resolveProverConfig,
   serverProver,
@@ -176,7 +177,7 @@ export async function saveNetworkConfig(data: {
     nodeUrl: data.endpoints.nodeUrl.trim(),
     indexerUrl: data.endpoints.indexerUrl.trim(),
     prover: data.endpoints.prover.type === 'server'
-      ? serverProver(data.endpoints.prover.url.trim())
+      ? applyStoredProofServerPin(serverProver(data.endpoints.prover.url.trim()), data.endpoints.prover.attestation)
       : data.endpoints.prover,
     // Re-parsed rather than trusted: the value is a credential and reaches this
     // point from the panel, so a malformed name or a value carrying CR/LF is

@@ -1,11 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   JsonRpcNodeClient,
+  applyStoredProofServerPin,
   canonicalNetworkId,
   DEFAULT_NETWORKS,
+  parseProofServerAttestation,
   resolveProverConfig,
   serverProver,
   type NetworkConfig,
+  type ProofServerAttestation,
+  type ProverConfig,
 } from '@shieldedtech/moth-wallet';
 import type { NetworkState } from '../types.js';
 import type { NetworkOverrides } from '../settings.js';
@@ -17,6 +21,7 @@ export function useNetwork(initialNetworkId: string = 'devnet') {
     indexerUrl: '',
     proverType: 'server',
     proofServerUrl: '',
+    proofServerPin: '',
     blockHeight: 0,
     connected: false,
   });
@@ -57,6 +62,9 @@ export function useNetwork(initialNetworkId: string = 'devnet') {
     const proofServerUrl = prover.type === 'server'
       ? prover.url
       : (presetProver.type === 'server' ? presetProver.url : serverProver().url);
+    const proofServerPin = prover.type === 'server' && prover.attestation
+      ? JSON.stringify(prover.attestation)
+      : '';
     const config: NetworkConfig = {
       id,
       nodeUrl: overrides.nodeUrl ?? preset.nodeUrl,
@@ -72,6 +80,7 @@ export function useNetwork(initialNetworkId: string = 'devnet') {
       indexerUrl: config.indexerUrl,
       proverType: prover.type,
       proofServerUrl,
+      proofServerPin,
       blockHeight: 0,
       connected: false,
     });
@@ -113,9 +122,25 @@ export function useNetwork(initialNetworkId: string = 'devnet') {
       indexerUrl: state.indexerUrl,
       prover: state.proverType === 'wasm'
         ? { type: 'wasm' }
-        : serverProver(state.proofServerUrl),
+        : applyStoredProofServerPin(serverProver(state.proofServerUrl), storedProofServerPin(state.proofServerPin)),
     };
-  }, [state.id, state.nodeUrl, state.indexerUrl, state.proverType, state.proofServerUrl]);
+  }, [state.id, state.nodeUrl, state.indexerUrl, state.proverType, state.proofServerUrl, state.proofServerPin]);
 
   return { ...state, connect, getConfig };
+}
+
+/** A saved pin string, or none. A corrupt value is ignored so the screen can still open. */
+export function storedProofServerPin(raw: string): ProofServerAttestation | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    return parseProofServerAttestation(trimmed);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Server prover for a URL, with a stored pin attached when the URL is not loopback. */
+export function proverWithStoredPin(url: string, pin: string): ProverConfig {
+  return applyStoredProofServerPin(serverProver(url), storedProofServerPin(pin));
 }
