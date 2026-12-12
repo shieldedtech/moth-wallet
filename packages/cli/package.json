@@ -9,7 +9,8 @@
   },
   "files": [
     "dist",
-    "templates"
+    "templates",
+    "native-host"
   ],
   "repository": {
     "type": "git",
@@ -17,7 +18,8 @@
     "directory": "packages/cli"
   },
   "bin": {
-    "moth": "./dist/index.js"
+    "moth": "./dist/index.js",
+    "moth-bridge": "./dist/native-bridge-main.js"
   },
   "exports": {
     ".": "./dist/index.js",
@@ -25,7 +27,7 @@
   },
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "tsc && chmod +x dist/index.js",
+    "build": "tsc && chmod +x dist/index.js dist/native-bridge-main.js",
     "clean": "rm -rf dist tsconfig.tsbuildinfo",
     "test": "vitest run",
     "test:watch": "vitest"

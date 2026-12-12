@@ -15,6 +15,7 @@ import {
   validateNetworkConfig,
 } from '@shieldedtech/moth-wallet/types/network';
 import { onMessage, type NetworkEndpoints, type SessionStatus } from '../messaging/protocol';
+import { daemonProveWitness } from './native-proof-host';
 import { endpointOverridesFor, getSettings, updateSettings, getNetworkConfig, parseNodeAuthHeader } from './settings';
 import { resolveName } from './name-resolve';
 import { saveSession, getSession, clearSession, type Session } from './session';
@@ -472,6 +473,8 @@ export function registerHandlers(): void {
   // Locked means no sync session, so there is nothing to ask the offscreen for —
   // and asking would bring the document up for nothing.
   onMessage('networkProtocolGet', async () => ((await getSession()) ? offscreen.protocolStatus() : null));
+
+  onMessage('daemonProveWitness', ({ data }) => daemonProveWitness(data));
 
   onMessage('sessionUnlock', async ({ data }) => {
     await recordTiming('marker', 'unlock: start (keystore decrypt + offscreen + WASM ahead)');

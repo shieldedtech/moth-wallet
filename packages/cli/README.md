@@ -49,6 +49,11 @@ holds PCR 0–4; the application-disk root hash comes from packaging. `attestati
 is the host that serves the quote. Set `proof-server-url` to that server's `https`
 address. A saved pin is ignored while the URL is still on this computer.
 
+The extension reaches this daemon through `moth-bridge` (Chrome native messaging host
+`tech.shielded.moth`). It dials the daemon Unix socket. No extra port. The extension
+id and the absolute path go in the host manifest. If the host or the daemon is absent,
+a remote proof server does not receive the witness.
+
 ```bash
 # Create and fund a wallet
 moth wallet generate --name dev

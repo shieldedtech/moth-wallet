@@ -5,7 +5,9 @@
 // Two lanes run the same script (host-dispatch.ts laneFor): "sync" owns the engine,
 // "fast" answers the stateless methods that must not wait behind its cache restore.
 
+import { sendMessage } from '../messaging/protocol';
 import { offscreenSend } from './messaging';
+import { setPageProofBridge, type RemoteProofWireRequest } from './proof-bridge-page';
 import { hostDispatch, laneFor, type HostLane } from './host-dispatch';
 import {
   deserializeHostError,
@@ -22,6 +24,28 @@ import {
 // define plugin runs before worker-URL analysis, so the URL idiom silently emits
 // no worker chunk. The `?worker` placeholder mechanism is immune.
 import WalletWorker from './wallet-worker?worker';
+
+// Dev inline host runs wallet-host on this page. The same sendMessage path the
+// worker's remote-proof messages use, so a pinned server still reaches the daemon.
+setPageProofBridge(async (request) => sendMessage('daemonProveWitness', request));
+
+function isRemoteProof(message: unknown): message is { kind: 'remote-proof'; id: number; request: RemoteProofWireRequest } {
+  return !!message && typeof message === 'object' && (message as { kind?: string }).kind === 'remote-proof';
+}
+
+async function answerRemoteProof(worker: Worker, message: { id: number; request: RemoteProofWireRequest }): Promise<void> {
+  try {
+    const result = await sendMessage('daemonProveWitness', message.request);
+    worker.postMessage({ kind: 'remote-proof-result', id: message.id, ok: true, result });
+  } catch (err) {
+    worker.postMessage({
+      kind: 'remote-proof-result',
+      id: message.id,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 // Relay a host event out over the offscreen → SW channel (wire protocol
 // unchanged). Fire-and-forget: a torn-down SW channel is not this layer's
@@ -84,6 +108,10 @@ function spawn(lane: Lane): Worker {
   const w = new WalletWorker({ name: lane.name });
   w.onmessage = (event: MessageEvent<WorkerToPage>) => {
     lane.booted = true;
+    if (isRemoteProof(event.data)) {
+      void answerRemoteProof(w, event.data);
+      return;
+    }
     const message = event.data;
     if ('event' in message) {
       relayEvent(message.event, message.data);

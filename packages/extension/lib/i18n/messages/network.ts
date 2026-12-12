@@ -16,7 +16,7 @@ export const network = {
   network_proofServerUrl: 'Proof server URL',
   network_proofServerPin: 'Proof server pin',
   network_proofServerPinHelp:
-    'JSON measurements for a remote proof server. This browser cannot see the peer certificate, so a remote proof server still cannot prove from the extension. The witness stays in the extension. Localhost needs no pin.',
+    'JSON measurements for a remote proof server. The local Moth daemon compares the server certificate with this pin before the witness leaves this machine. Localhost needs no pin. If the daemon is not running, the witness stays in the extension.',
   network_proofServerPinInvalid: 'The proof server pin is not valid JSON or is missing a measurement field.',
   network_proving: 'Proving',
   network_provingMethodAria: 'Proving method',

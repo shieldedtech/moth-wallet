@@ -9,6 +9,7 @@
 // modal display, but treats the incoming string as authoritative.
 
 import type {SyncProgress, TransactionResult} from '../index.js';
+import type {ProofServerAttestation} from '../types/network.js';
 
 // ─────────────────────────────────────────────────────────────────────
 // getState (read)
@@ -79,6 +80,37 @@ export type DaemonProveTransactionResult = {
   /** Unix ms deadline. Submitting after this point is rejected. */
   readonly ttlUnix: number;
   readonly sizeBytes: number;
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// proveWitness
+// ─────────────────────────────────────────────────────────────────────
+
+/**
+ * A circuit the caller already built. The daemon does not build a transfer
+ * and does not ask for confirmation: it only runs the certificate check the
+ * browser cannot, then posts the preimage to the pinned proof server.
+ */
+export type DaemonProveWitnessParams = {
+  readonly op: 'ready' | 'check' | 'prove';
+  readonly url: string;
+  readonly attestation: ProofServerAttestation;
+  readonly kind: 'wallet' | 'contract';
+  readonly ledger: 'v8' | 'v9';
+  readonly preimageHex?: string;
+  readonly keyLocation?: string;
+  readonly overwriteBindingInput?: string;
+  readonly keyMaterial?: {
+    readonly irHex?: string;
+    readonly proverKeyHex?: string;
+    readonly verifierKeyHex?: string;
+  };
+};
+
+export type DaemonProveWitnessResult = {
+  readonly op: 'ready' | 'check' | 'prove';
+  readonly check?: readonly (string | null)[];
+  readonly proofHex?: string;
 };
 
 // ─────────────────────────────────────────────────────────────────────

@@ -10,6 +10,8 @@
 
 import {DaemonProtocolError} from './protocol.js';
 import {resolveDustReceiver} from '../cardano/receiver.js';
+import {InvalidInputError} from '../types/errors.js';
+import {parseProofServerAttestation} from '../types/network.js';
 import type {
   DaemonCallCircuitParams,
   DaemonCardanoDeregisterParams,
@@ -22,9 +24,13 @@ import type {
   DaemonInsertVerifierKeyParams,
   DaemonInsertVerifierKeysBatchParams,
   DaemonProveTransactionParams,
+  DaemonProveWitnessParams,
   DaemonSubmitTransactionParams,
   DaemonTransferTokensParams,
 } from './wallet-rpc-types.js';
+
+/** Native messaging caps a message at 1MB. One hex field stays under that. */
+const MAX_BRIDGE_HEX_CHARS = 800_000;
 
 // ─────────────────────────────────────────────────────────────────────
 // Shared helpers
@@ -84,6 +90,107 @@ export function parseSubmitTransactionParams(raw: unknown): DaemonSubmitTransact
   const summary = typeof p.summary === 'string' ? p.summary : undefined;
   const details = parseOptionalStringArray(p.details, 'submitTransaction.details');
   return {hex: p.hex, summary, details};
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// proveWitness
+// ─────────────────────────────────────────────────────────────────────
+
+function parseBridgeHex(value: unknown, fieldName: string, required: boolean): string | undefined {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw new DaemonProtocolError('INVALID_PARAMS', `${fieldName} is required`);
+    return undefined;
+  }
+  if (typeof value !== 'string' || !/^[0-9a-fA-F]*$/.test(value) || value.length % 2 !== 0) {
+    throw new DaemonProtocolError('INVALID_PARAMS', `${fieldName} must be even-length hex`);
+  }
+  if (value.length > MAX_BRIDGE_HEX_CHARS) {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'circuit keys are too large for the local bridge');
+  }
+  return value;
+}
+
+function parseAttestationField(value: unknown): DaemonProveWitnessParams['attestation'] {
+  if (value === undefined || value === null) {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness.attestation is required');
+  }
+  const raw = typeof value === 'string' ? value : JSON.stringify(value);
+  try {
+    return parseProofServerAttestation(raw);
+  } catch (err) {
+    if (err instanceof InvalidInputError) {
+      throw new DaemonProtocolError('INVALID_PARAMS', err.message);
+    }
+    throw err;
+  }
+}
+
+function parseKeyMaterial(value: unknown): DaemonProveWitnessParams['keyMaterial'] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object') {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness.keyMaterial must be an object');
+  }
+  const material = value as Record<string, unknown>;
+  const irHex = parseBridgeHex(material.irHex, 'proveWitness.keyMaterial.irHex', false);
+  const proverKeyHex = parseBridgeHex(material.proverKeyHex, 'proveWitness.keyMaterial.proverKeyHex', false);
+  const verifierKeyHex = parseBridgeHex(material.verifierKeyHex, 'proveWitness.keyMaterial.verifierKeyHex', false);
+  return {
+    ...(irHex !== undefined ? {irHex} : {}),
+    ...(proverKeyHex !== undefined ? {proverKeyHex} : {}),
+    ...(verifierKeyHex !== undefined ? {verifierKeyHex} : {}),
+  };
+}
+
+export function parseProveWitnessParams(raw: unknown): DaemonProveWitnessParams {
+  if (!raw || typeof raw !== 'object') {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness params must be an object');
+  }
+  const p = raw as Record<string, unknown>;
+  if (p.op !== 'ready' && p.op !== 'check' && p.op !== 'prove') {
+    throw new DaemonProtocolError('INVALID_PARAMS', "proveWitness.op must be 'ready', 'check', or 'prove'");
+  }
+  if (typeof p.url !== 'string' || p.url.length === 0) {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness.url must be a non-empty string');
+  }
+  const attestation = parseAttestationField(p.attestation);
+  if (p.kind !== 'wallet' && p.kind !== 'contract') {
+    throw new DaemonProtocolError('INVALID_PARAMS', "proveWitness.kind must be 'wallet' or 'contract'");
+  }
+  if (p.ledger !== 'v8' && p.ledger !== 'v9') {
+    throw new DaemonProtocolError('INVALID_PARAMS', "proveWitness.ledger must be 'v8' or 'v9'");
+  }
+  const needsPreimage = p.op === 'check' || p.op === 'prove';
+  const preimageHex = parseBridgeHex(p.preimageHex, 'proveWitness.preimageHex', needsPreimage);
+  let keyLocation: string | undefined;
+  if (p.keyLocation !== undefined && p.keyLocation !== null) {
+    if (typeof p.keyLocation !== 'string' || p.keyLocation.length === 0) {
+      throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness.keyLocation must be a non-empty string');
+    }
+    keyLocation = p.keyLocation;
+  } else if (needsPreimage) {
+    throw new DaemonProtocolError('INVALID_PARAMS', 'proveWitness.keyLocation must be a non-empty string');
+  }
+  let overwriteBindingInput: string | undefined;
+  if (p.overwriteBindingInput !== undefined && p.overwriteBindingInput !== null) {
+    if (typeof p.overwriteBindingInput !== 'string' || !/^-?\d+$/.test(p.overwriteBindingInput)) {
+      throw new DaemonProtocolError(
+        'INVALID_PARAMS',
+        'proveWitness.overwriteBindingInput must be a decimal integer string',
+      );
+    }
+    overwriteBindingInput = p.overwriteBindingInput;
+  }
+  return {
+    op: p.op,
+    url: p.url,
+    attestation,
+    kind: p.kind,
+    ledger: p.ledger,
+    ...(preimageHex !== undefined ? {preimageHex} : {}),
+    ...(keyLocation !== undefined ? {keyLocation} : {}),
+    ...(overwriteBindingInput !== undefined ? {overwriteBindingInput} : {}),
+    ...(p.keyMaterial !== undefined && p.keyMaterial !== null ? {keyMaterial: parseKeyMaterial(p.keyMaterial)} : {}),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────

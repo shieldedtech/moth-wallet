@@ -48,6 +48,9 @@ const host = (): Promise<Host> =>
   }));
 
 workerScope.onmessage = (event: MessageEvent<WorkerRequest>) => {
+  // The bridge's addEventListener also receives this message. Ignore it here so
+  // hostDispatch is not called with an undefined method.
+  if ((event.data as { kind?: string } | null)?.kind === 'remote-proof-result') return;
   const { id, method, data } = event.data;
   void (async () => {
     try {

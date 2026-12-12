@@ -48,6 +48,7 @@ export {
   parseDustDeregisterParams,
   parseInsertVerifierKeyParams,
   parseInsertVerifierKeysBatchParams,
+  parseProveWitnessParams,
   shortenHex,
   shortenAddress,
 } from './wallet-rpc-parsers.js';
@@ -61,6 +62,7 @@ export type {
   DaemonDustDeregisterParams, DaemonDustDeregisterResult,
   DaemonInsertVerifierKeyParams, DaemonInsertVerifierKeyResult,
   DaemonInsertVerifierKeysBatchParams, DaemonInsertVerifierKeysBatchResult,
+  DaemonProveWitnessParams, DaemonProveWitnessResult,
 } from './wallet-rpc-types.js';
 
 import {join} from 'node:path';
