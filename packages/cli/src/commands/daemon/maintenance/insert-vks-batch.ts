@@ -27,6 +27,9 @@ interface BatchResult {
   entries: BatchEntryResult[];
 }
 
+
+/** Time left for the daemon's reply to arrive after its last key. */
+const REPLY_MARGIN_MS = 30_000;
 export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
   static override description =
     'Insert multiple verifier keys on a deployed contract through the running TUI daemon (Level 1 batching — one tx per VK, shared wallet sync). Use for staged deployment of contracts whose verifier-key payload would exceed the per-tx block weight cap.';
@@ -100,6 +103,7 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
     const client = await this.connectDaemonOrExit(network.id, walletName, {bind: flags.bind});
     if (!client) return;
 
+    let failed = 0;
     try {
       const state = await client.call<{ready: boolean}>('getState');
       if (!state.ready) {
@@ -119,6 +123,8 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
           artifactPath,
           projectDir: flags['project-dir'] ? resolve(flags['project-dir']) : undefined,
           skipExisting: flags['skip-existing'],
+          // The daemon starts no key it could not finish before this command stops waiting.
+          budgetSec: Math.max(1, Math.floor((flags['timeout-ms'] - REPLY_MARGIN_MS) / 1000)),
         },
         {timeoutMs: flags['timeout-ms']},
       );
@@ -134,6 +140,7 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
           this.log(line);
         }
       }
+      failed = result.failed;
     } catch (err) {
       const {category, message} = this.renderDaemonError(err);
       this.outputError(category, message);
@@ -141,6 +148,10 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
       return;
     } finally {
       client.close();
+    }
+    if (failed > 0) {
+      process.stderr.write(`\n${failed} circuit(s) failed. Re-run with --skip-existing to retry only the missing ones.\n`);
+      this.exit(2);
     }
   }
 }

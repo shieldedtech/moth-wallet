@@ -17,7 +17,7 @@ import {mothHome} from '../storage/home.js';
 import {WalletError} from '../types/errors.js';
 import {resolveProverConfig, type NetworkConfig} from '../types/network.js';
 import {createProofProvider} from '../proof/provider.js';
-import {makeContractWalletProviders} from './wallet-provider.js';
+import {makeContractWalletProviders, type ContractWalletProviderOptions} from './wallet-provider.js';
 
 type Contracts = typeof import('@midnight-ntwrk/midnight-js/contracts');
 type Types = typeof import('@midnight-ntwrk/midnight-js/types');
@@ -205,6 +205,8 @@ export interface OpenContractOptions {
   encryptionPublicKey: string;
   /** The contract's witnesses, or a factory of them that takes the wallet provider. Omitted: it has none. */
   witnesses?: object | ((walletProvider: unknown) => object);
+  /** The DUST deadline and pre-submit check the wallet providers apply; see wallet-provider.ts. */
+  walletHooks?: Pick<ContractWalletProviderOptions, 'dustSettleDeadline' | 'beforeSubmit'>;
 }
 
 export interface ContractSession {
@@ -241,6 +243,7 @@ export async function openContract(options: OpenContractOptions): Promise<Contra
     coinPublicKey,
     encryptionPublicKey,
     factories: midnightJs.types,
+    ...options.walletHooks,
   });
   const unshieldedAddress = String(keystore.getBech32Address());
   const providers = {

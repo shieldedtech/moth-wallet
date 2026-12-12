@@ -2,6 +2,7 @@
 // replace maintenance authority. Mirrors call.ts: syncs wallet, balances
 // transaction, signs intents, submits.
 
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {readFileSync} from 'node:fs';
 import {resolve as resolvePath} from 'node:path';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
@@ -163,7 +164,10 @@ export interface InsertVerifierKeysOptions {
   skipExisting?: boolean;
   /** Per-entry progress callback (after each tx attempt). */
   onProgress?: (e: BatchEntryResult) => void;
+  /** How long one key may take, from building its transaction to seeing it final. */
   timeoutMs?: number;
+  /** When the caller stops waiting, as epoch ms. A key that could not finish by then is not started. */
+  batchDeadline?: number;
 }
 
 export interface BatchEntryResult {
@@ -201,8 +205,11 @@ export async function insertVerifierKeys(options: InsertVerifierKeysOptions): Pr
   return insertBatchViaSDK(options);
 }
 
+/** Failures in a row after which the rest of a batch is not attempted. */
+export const MAX_CONSECUTIVE_FAILURES = 3;
+
 async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<BatchInsertResult> {
-  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress} =
+  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress, timeoutMs, batchDeadline} =
     options;
   // The unshielded signing secret: the pre-derived walletKeys (daemon path), else
   // derived from seedHex (in-process CLI path). D-KM-3.
@@ -236,15 +243,12 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     keystore,
     coinPublicKey,
     encryptionPublicKey: encPublicKey,
+    walletHooks: {
+      dustSettleDeadline: () => currentKeyAttempt()?.deadline,
+      beforeSubmit: checkKeySubmission,
+    },
   });
-
-  // ── Per-entry loop ─────────────────────────────────────────────────────
-  // The maintenance authority counter is monotonic per contract, so submits
-  // must be sequential. submitInsertVerifierKeyTx awaits finalisation.
-  const results: BatchEntryResult[] = [];
-  let inserted = 0,
-    skipped = 0,
-    failed = 0;
+  boundIndexerWatchToKey(providers.publicDataProvider);
 
   // Pre-query existing operations once if skip-existing is requested.
   let existingOps = new Set<string>();
@@ -265,21 +269,16 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     }
   }
 
-  for (const entry of entries) {
-    const {circuitId, verifierKeyPath} = entry;
-
-    if (skipExisting && existingOps.has(circuitId)) {
-      const r: BatchEntryResult = {circuitId, status: 'skipped-existing'};
-      results.push(r);
-      skipped++;
-      onProgress?.(r);
-      continue;
-    }
-
-    try {
+  return runInsertBatch({
+    contractAddress,
+    entries,
+    existing: existingOps,
+    onProgress,
+    keyTimeoutMs: timeoutMs,
+    batchDeadline,
+    insert: async (circuitId, verifierKeyPath) => {
       const vkBytes = readFileSync(resolvePath(verifierKeyPath));
       const verifierKey = midnightJs.types.createVerifierKey(new Uint8Array(vkBytes));
-
       const result = await (midnightJs.contracts.submitInsertVerifierKeyTx as any)(
         providers,
         compiledContract,
@@ -287,55 +286,172 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
         circuitId,
         verifierKey
       );
-
-      const r: BatchEntryResult = {
-        circuitId,
-        status: 'inserted',
+      return {
         txHash: result?.public?.txId ?? result?.txId ?? '',
         blockHeight: result?.public?.blockHeight ?? result?.blockHeight ?? null,
       };
-      results.push(r);
-      inserted++;
-      onProgress?.(r);
-    } catch (err: any) {
-      // Walk the error chain to surface the actual cause (SDK buries it).
-      let msg = err?.message ?? String(err);
-      let cur = err?.cause;
-      for (let i = 0; i < 8 && cur; i++) {
-        if (cur.message) msg = cur.message;
-        if (cur.defect?.message) msg = cur.defect.message;
-        cur = cur.cause;
-      }
-      const isAlreadyDefined = /already defined/i.test(msg);
-      const r: BatchEntryResult = {
-        circuitId,
-        status: isAlreadyDefined ? 'skipped-existing' : 'failed',
-        error: msg,
-      };
-      results.push(r);
-      if (isAlreadyDefined) {
-        skipped++;
-      } else {
-        failed++;
-      }
-      onProgress?.(r);
-      if (!isAlreadyDefined) {
-        // Stop on first hard failure — the authority counter is monotonic
-        // and a failed submit may leave the wallet in a state where subsequent
-        // submits would race against the next counter. Caller can resume.
-        break;
-      }
+    },
+  });
+}
+
+/** One key's insert, as the wallet providers see it. */
+export interface KeyAttempt {
+  /** When the key's DUST wait must give up, as epoch ms. */
+  readonly deadline: number;
+  /** Set once its transaction has been handed to the node. */
+  submitted: boolean;
+  /** Set when the key ran out of time; a transaction not yet submitted then never is. */
+  abandoned: boolean;
+}
+
+// The key being inserted, found through the async context so that an abandoned key's
+// late steps see their own attempt rather than the next key's.
+const keyAttempts = new AsyncLocalStorage<KeyAttempt>();
+
+/** The batch key whose insert is running in this async context, if any. */
+export function currentKeyAttempt(): KeyAttempt | undefined {
+  return keyAttempts.getStore();
+}
+
+/** Refuses the submission of a key past its deadline; marks one that goes ahead as submitted. */
+export function checkKeySubmission(): void {
+  const attempt = keyAttempts.getStore();
+  if (!attempt) return;
+  // The deadline itself, not only the timer, which may not have fired yet.
+  if (attempt.abandoned || Date.now() >= attempt.deadline) {
+    attempt.abandoned = true;
+    throw new WalletError('TIMEOUT', 'The key ran out of time before its transaction was submitted.');
+  }
+  attempt.submitted = true;
+}
+
+/**
+ * midnight-js waits for the indexer's record with no limit unless given one, so inside a
+ * batch key the wait, and the indexer poll with it, ends at the key's deadline.
+ */
+export function boundIndexerWatchToKey(publicData: {watchForTxData: (txId: any, options?: {maxWaitMs?: number}) => Promise<any>}): void {
+  const watchForTxData = publicData.watchForTxData.bind(publicData);
+  publicData.watchForTxData = (txId, options) => {
+    const attempt = keyAttempts.getStore();
+    if (!attempt) return watchForTxData(txId, options);
+    const maxWaitMs = Math.min(2_147_483_647, Math.max(1, Math.ceil(attempt.deadline - Date.now())));
+    return watchForTxData(txId, {...options, maxWaitMs});
+  };
+}
+
+/** How long one key may take when the caller sets no timeout. */
+export const DEFAULT_KEY_TIMEOUT_MS = 120_000;
+
+/**
+ * The per-key loop of a batch insert, with the insert itself passed in. Keys go
+ * one at a time, because each insert signs with the contract's authority counter.
+ */
+export async function runInsertBatch(args: {
+  contractAddress: string;
+  entries: ReadonlyArray<{circuitId: string; verifierKeyPath: string}>;
+  /** Circuits already defined on chain, which are skipped. */
+  existing: ReadonlySet<string>;
+  insert: (circuitId: string, verifierKeyPath: string, attempt: KeyAttempt) => Promise<{txHash: string; blockHeight: number | null}>;
+  onProgress?: (e: BatchEntryResult) => void;
+  keyTimeoutMs?: number;
+  /** When the caller stops waiting, as epoch ms. */
+  batchDeadline?: number;
+}): Promise<BatchInsertResult> {
+  const {contractAddress, entries, existing, insert} = args;
+  const keyTimeoutMs = args.keyTimeoutMs ?? DEFAULT_KEY_TIMEOUT_MS;
+  const results: BatchEntryResult[] = [];
+  const counts = {inserted: 0, skipped: 0, failed: 0};
+  const record = (r: BatchEntryResult) => {
+    results.push(r);
+    if (r.status === 'inserted') counts.inserted++;
+    else if (r.status === 'skipped-existing') counts.skipped++;
+    else counts.failed++;
+    // Progress is a report: a callback that throws must not change the batch.
+    try {
+      args.onProgress?.(r);
+    } catch {}
+  };
+  const notAttempted = (from: number, why: string) => {
+    for (const rest of entries.slice(from)) record({circuitId: rest.circuitId, status: 'failed', error: `not attempted: ${why}`});
+  };
+  let consecutiveFailures = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const {circuitId, verifierKeyPath} = entries[i]!;
+    if (existing.has(circuitId)) {
+      record({circuitId, status: 'skipped-existing'});
+      continue;
+    }
+
+    // A key that could not finish before the caller stops waiting would run on unseen.
+    if (args.batchDeadline !== undefined && Date.now() + keyTimeoutMs > args.batchDeadline) {
+      notAttempted(i, 'the batch would outlast the caller\'s wait; rerun with --skip-existing for the rest');
+      break;
+    }
+    const attempt: KeyAttempt = {deadline: Date.now() + keyTimeoutMs, submitted: false, abandoned: false};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outOfTime = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        attempt.abandoned = true;
+        reject(new WalletError('TIMEOUT', `The key took longer than ${Math.round(keyTimeoutMs / 1000)} s.`));
+      }, keyTimeoutMs);
+    });
+    let outcome: {txHash: string; blockHeight: number | null} | {error: unknown};
+    try {
+      outcome = await Promise.race([keyAttempts.run(attempt, () => insert(circuitId, verifierKeyPath, attempt)), outOfTime]);
+    } catch (error) {
+      outcome = {error};
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!('error' in outcome)) {
+      record({circuitId, status: 'inserted', txHash: outcome.txHash, blockHeight: outcome.blockHeight});
+      consecutiveFailures = 0;
+      continue;
+    }
+
+    const msg = causeMessage(outcome.error);
+    // A key whose transaction reached the node may still land. The next key would sign
+    // with the same authority counter, so the batch stops until that one settles.
+    if (attempt.submitted) {
+      record({circuitId, status: 'failed', error: `${msg} (its transaction was submitted and may still land)`});
+      notAttempted(i + 1, `the transaction for ${circuitId} may still land; once it settles, rerun with --skip-existing`);
+      break;
+    }
+    // midnight-js's own check, before building anything, that the circuit has a key.
+    if (/^Circuit '.*' is already defined for contract at address/.test((outcome.error as Error)?.message ?? '')) {
+      record({circuitId, status: 'skipped-existing', error: msg});
+      continue;
+    }
+    record({circuitId, status: 'failed', error: msg});
+    // Nothing was submitted, so the next key reads the same counter. A run of
+    // failures says the cause is not one key.
+    if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      notAttempted(i + 1, `the batch stopped after ${MAX_CONSECUTIVE_FAILURES} failures in a row`);
+      break;
     }
   }
 
-  return {
-    contractAddress,
-    total: entries.length,
-    inserted,
-    skipped,
-    failed,
-    entries: results,
-  };
+  return {contractAddress, total: entries.length, ...counts, entries: results};
+}
+
+/**
+ * The message that explains a failure: moth's own error where the chain has one, since
+ * it already says what happened, else the innermost SDK message, where the cause is.
+ */
+function causeMessage(err: any): string {
+  for (let cur = err, i = 0; i < 8 && cur; i++, cur = cur.cause) {
+    if (cur instanceof WalletError) return cur.message;
+  }
+  let msg = err?.message ?? String(err);
+  let cur = err?.cause;
+  for (let i = 0; i < 8 && cur; i++) {
+    if (cur.message) msg = cur.message;
+    if (cur.defect?.message) msg = cur.defect.message;
+    cur = cur.cause;
+  }
+  return msg;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
