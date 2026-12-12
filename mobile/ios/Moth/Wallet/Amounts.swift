@@ -20,6 +20,25 @@ struct Balances: Decodable, Equatable {
     let synced: Bool
     let subProgress: SubProgress
     let dustGeneration: DustGeneration?
+    /// Whether each sub-wallet is synced; wins over subProgress, as in the extension.
+    let subSynced: SubSynced?
+    /// Overall progress, 0...1, as the extension computes it.
+    let percentage: Double?
+    /// Estimated seconds until synced, when known.
+    let etaSeconds: Double?
+
+    struct SubSynced: Decodable, Equatable {
+        let shielded: Bool
+        let unshielded: Bool
+        let dust: Bool
+    }
+
+    /// One sub-wallet's own progress, 0...1: 1 once it is synced, nil before it reports.
+    func fraction(_ part: KeyPath<SubProgress, Progress>, synced: KeyPath<SubSynced, Bool>) -> Double? {
+        if subSynced?[keyPath: synced] == true { return 1 }
+        let p = subProgress[keyPath: part]
+        return p.total > 0 ? min(1, p.applied / p.total) : nil
+    }
 
     /// DUST capacity and generation (moth core's summarizeDustGeneration).
     struct DustGeneration: Decodable, Equatable {
@@ -38,6 +57,7 @@ struct Balances: Decodable, Equatable {
 
     /// Overall sync progress, 0...1, or nil before the totals are known.
     var progress: Double? {
+        if let percentage { return percentage }
         let parts = [subProgress.shielded, subProgress.unshielded, subProgress.dust]
         let total = parts.reduce(0) { $0 + $1.total }
         return total > 0 ? parts.reduce(0) { $0 + $1.applied } / total : nil

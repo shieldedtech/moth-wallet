@@ -92,7 +92,7 @@
   <rect x="900" y="380" width="320" height="120" rx="10" class="ts"/>
   <text x="914" y="402" class="box-title">moth wallet worker (unchanged)</text>
   <text x="914" y="425" class="box-text">Midnight wallet SDK</text>
-  <text x="914" y="446" class="box-text">ledger-v8 WASM, patched DUST restore</text>
+  <text x="914" y="446" class="box-text">ledger-v8 + ledger-v9 WASM (npm)</text>
   <text x="914" y="467" class="box-text">Lucid for Cardano</text>
   <text x="914" y="488" class="box-text mono">packages/extension/…/wallet-worker.ts</text>
 
@@ -113,7 +113,7 @@
 
   <rect x="900" y="760" width="320" height="64" rx="10" class="rust"/>
   <text x="914" y="784" class="box-title">Midnight proof server</text>
-  <text x="914" y="806" class="box-text">midnight-ledger 8.1.3, vendored · on the phone</text>
+  <text x="914" y="806" class="box-text">midnight-ledger 9.1.0.2, vendored · on the phone</text>
 
   <path d="M620,774 a110,9 0 0,0 220,0 v38 a110,9 0 0,1 -220,0 z" class="rust"/>
   <ellipse cx="730" cy="774" rx="110" ry="9" class="rust"/>

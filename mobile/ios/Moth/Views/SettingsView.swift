@@ -10,6 +10,10 @@ struct SettingsView: View {
     @State private var restoring = false
     @State private var showingPhrase = false
     @State private var confirmingFaceIDOnly = false
+    @State private var confirmingResync = false
+    @State private var showingSeed = false
+    /// A value-bearing network awaiting the "real funds" confirmation.
+    @State private var pendingValueNetwork: String?
 
     var body: some View {
         NavigationStack {
@@ -44,11 +48,12 @@ struct SettingsView: View {
                         }
                     }
                     Button { Task { await model.create() } } label: { Label("New account", systemImage: "plus") }
-                    Button { restoring = true } label: { Label("Import a recovery phrase", systemImage: "square.and.arrow.down") }
+                    Button { restoring = true } label: { Label("Import a recovery phrase or seed", systemImage: "square.and.arrow.down") }
                 }
 
                 Section {
                     Button { showingPhrase = true } label: { Label("Show recovery phrase", systemImage: "key") }
+                    Button { showingSeed = true } label: { Label("Show hex seed", systemImage: "number") }
                 } footer: {
                     Text("For \(model.active?.title ?? "this account"). Needs Face ID or your passcode.")
                 }
@@ -79,6 +84,7 @@ struct SettingsView: View {
                         Text("After 1 minute").tag(1)
                         Text("After 5 minutes").tag(5)
                         Text("After 15 minutes").tag(15)
+                        Text("After 30 minutes").tag(30)
                         Text("After 1 hour").tag(60)
                         Text("Never").tag(0)
                     }
@@ -88,11 +94,39 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Network", selection: Binding(get: { model.network }, set: { network in Task { await model.setNetwork(network) } })) {
-                        ForEach(mothNetworks, id: \.self) { Text($0).tag($0) }
+                    Picker("Network", selection: Binding(get: { model.network }, set: { network in
+                        if valueBearingNetworks.contains(network) { pendingValueNetwork = network } else { Task { await model.setNetwork(network) } }
+                    })) {
+                        ForEach(model.selectableNetworks, id: \.self) { n in
+                            VStack(alignment: .leading) {
+                                Text(n)
+                                if let about = networkDescriptions[n] { Text(about).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            .tag(n)
+                        }
                     }
+                    .pickerStyle(.navigationLink)
+                    NavigationLink { EndpointsView() } label: { Label("Endpoint URLs", systemImage: "server.rack") }
+                    NavigationLink { NetworkStatusView() } label: { Label("Network status", systemImage: "waveform.path.ecg") }
+                    Toggle("Developer mode", isOn: $model.developerMode)
+                } header: {
+                    Text("Network")
                 } footer: {
-                    Text("Moves this account to another test network. Each network keeps its own sync state, so switching back is quick.")
+                    Text("Moves this account to another network. Each network keeps its own sync state, so switching back is quick. \(model.developerMode ? "Developer mode shows networks with real value and endpoint detail in connection warnings." : "Networks with real value are hidden. This wallet is unaudited and unsupported — turn on Developer mode to show them.")")
+                }
+
+                Section {
+                    Button("Rebuild shielded coins") { Task { await model.rebuildShielded() } }
+                        .disabled(model.busy)
+                } footer: {
+                    Text("Scan the chain again for this account’s shielded coins, if a shielded balance looks wrong or stale. DUST is kept, so this is much faster than a full resync.")
+                }
+
+                Section {
+                    Button("Clear cache and resync", role: .destructive) { confirmingResync = true }
+                        .disabled(model.busy)
+                } footer: {
+                    Text("Forget everything synced for this account on the current chain and scan the chain again from the start.")
                 }
 
                 Section {
@@ -104,7 +138,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Cardano")
                 } footer: {
-                    Text("Needed to read and register cNIGHT. Use a Cardano \(model.cardanoNetwork) project (its ID starts with \"\(model.cardanoNetwork)\"), because this account is on Midnight \(model.network).")
+                    Text("Needed to read and register cNIGHT. Use a Cardano \(model.cardanoNetwork) project (its ID starts with \"\(model.cardanoNetwork)\"), because this account is on Midnight \(model.network). Moth keeps one project ID per Cardano network.")
                 }
 
                 Section("Connected sites") {
@@ -133,7 +167,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .task {
+            .task(id: model.cardanoNetwork) {
                 projectId = model.blockfrostProjectId ?? ""
                 await loadSites()
             }
@@ -147,8 +181,21 @@ struct SettingsView: View {
             } message: {
                 Text("Its funds stay on chain. You need its recovery phrase to add it back.")
             }
+            .confirmationDialog("Clear cache and resync?", isPresented: $confirmingResync, titleVisibility: .visible) {
+                Button("Clear & resync", role: .destructive) { Task { await model.resync() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Moth deletes this account’s synced state, cached balances, pending activity and the prepared reference for \(model.network), then syncs from the beginning of the chain. Nothing on chain changes and your funds stay where they are. On a network that was reset, the balance will reflect the new chain.")
+            }
             .sheet(isPresented: $restoring) { RestoreView() }
             .sheet(isPresented: $showingPhrase) { ShowPhraseView() }
+            .sheet(isPresented: $showingSeed) { ShowPhraseView(seed: true) }
+            .confirmationDialog("Switch to \(pendingValueNetwork ?? "") — real funds?", isPresented: Binding(get: { pendingValueNetwork != nil }, set: { if !$0 { pendingValueNetwork = nil } }), titleVisibility: .visible) {
+                Button("Switch", role: .destructive) { if let n = pendingValueNetwork { Task { await model.setNetwork(n) } } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("\(pendingValueNetwork ?? "") carries real value. This wallet is experimental, unaudited and comes with no support or warranty — it is intended for development and testing. Anything you lose here is unrecoverable. Do not use it to hold funds you care about.")
+            }
             .confirmationDialog("Use Face ID only?", isPresented: $confirmingFaceIDOnly, titleVisibility: .visible) {
                 Button("I've written down every phrase — turn on") { Task { await model.setFaceIDOnly(true) } }
                 Button("Cancel", role: .cancel) {}
@@ -170,5 +217,112 @@ struct SettingsView: View {
 
     private func loadSites() async {
         sites = (try? await model.connectedSites()) ?? []
+    }
+}
+
+/// The node and indexer this network uses (the extension's Network config → Endpoint URLs).
+struct EndpointsView: View {
+    @EnvironmentObject private var model: WalletModel
+    @State private var current: Endpoints?
+    @State private var nodeUrl = ""
+    @State private var indexerUrl = ""
+    @State private var confirmingIndexer = false
+    @State private var headerName = ""
+    @State private var headerValue = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField(current?.defaults.nodeUrl ?? "Node URL", text: $nodeUrl)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+            } header: {
+                Text("Node URL")
+            }
+            Section {
+                TextField(current?.defaults.indexerUrl ?? "Indexer URL", text: $indexerUrl)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+            } header: {
+                Text("Indexer URL")
+            } footer: {
+                Text("Leave a field empty to use Moth’s default for \(model.network). Changing the indexer clears local sync data and resyncs this account. Switching networks keeps each network’s synced state, so switching back resumes where it left off. Other endpoint edits keep the current sync state.")
+            }
+            Section {
+                Button("Save") {
+                    if indexerChanged { confirmingIndexer = true } else { Task { await save() } }
+                }
+                .disabled(model.busy || !changed)
+                Button("Use defaults") { nodeUrl = ""; indexerUrl = "" }
+                    .disabled(nodeUrl.isEmpty && indexerUrl.isEmpty)
+            } footer: {
+                Text("Proving always uses the prover built into Moth.")
+            }
+            Section {
+                TextField("Header name", text: $headerName)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Header value", text: $headerValue)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Save header") { Task { await model.saveNodeAuthHeader(name: headerName, value: headerValue); await load() } }
+                    .disabled(model.busy || !headerChanged)
+                if model.nodeAuthHeader() != nil {
+                    Button("Remove header", role: .destructive) {
+                        headerName = ""; headerValue = ""
+                        Task { await model.saveNodeAuthHeader(name: "", value: ""); await load() }
+                    }
+                    .disabled(model.busy)
+                }
+            } header: {
+                Text("Node auth header")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let problem = model.nodeAuthProblem[model.network] {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    Text("Optional. Some node endpoints rate-limit and refuse connections without an operator-issued header. Sent only to the node, never to the indexer. Moth keeps it in this phone’s Keychain, for \(model.network) only; treat it as a shared secret. \(current?.relayed == true ? "In use: Moth connects to the node through a relay on this phone that adds the header." : "")")
+                }
+            }
+        }
+        .navigationTitle("Endpoint URLs")
+        .task { await load() }
+        .confirmationDialog("Change indexer and resync?", isPresented: $confirmingIndexer, titleVisibility: .visible) {
+            Button("Save & resync", role: .destructive) { Task { await save() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Changing the indexer clears this account’s local sync state and cached balances, because a different indexer can disagree about history. The resync reuses this network’s prepared reference where there is one, so it is usually quick.")
+        }
+    }
+
+    /// What the fields would resolve to: an empty field is the default.
+    private func resolved(_ field: String, _ fallback: String?) -> String {
+        field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (fallback ?? "") : field.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var indexerChanged: Bool {
+        guard let current else { return false }
+        return resolved(indexerUrl, current.defaults.indexerUrl) != current.indexerUrl
+    }
+
+    private var headerChanged: Bool {
+        let saved = model.nodeAuthHeader()
+        return headerName != (saved?.name ?? "") || headerValue != (saved?.value ?? "")
+    }
+
+    private var changed: Bool {
+        guard let current else { return false }
+        return indexerChanged || resolved(nodeUrl, current.defaults.nodeUrl) != current.nodeUrl
+    }
+
+    private func load() async {
+        let header = model.nodeAuthHeader()
+        headerName = header?.name ?? ""
+        headerValue = header?.value ?? ""
+        guard let endpoints = try? await model.endpoints() else { return }
+        current = endpoints
+        nodeUrl = endpoints.nodeUrl == endpoints.defaults.nodeUrl ? "" : endpoints.nodeUrl
+        indexerUrl = endpoints.indexerUrl == endpoints.defaults.indexerUrl ? "" : endpoints.indexerUrl
+    }
+
+    private func save() async {
+        await model.saveEndpoints(nodeUrl: nodeUrl, indexerUrl: indexerUrl)
+        await load()
     }
 }

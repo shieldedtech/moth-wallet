@@ -1,6 +1,6 @@
 # Moth for iOS
 
-Moth's iPhone app. A SwiftUI app runs moth's wallet engine, unchanged, in a hidden WKWebView. Zero-knowledge proofs are made on the phone by the native Rust prover. It runs on Midnight's testnets only (preview by default, preprod selectable): use testnet funds only.
+Moth's iPhone app. A SwiftUI app runs moth's wallet engine, unchanged, in a hidden WKWebView. Zero-knowledge proofs are made on the phone by the native Rust prover. New wallets start on Midnight's preview testnet. Mainnet is available but hidden until Developer mode is on, and it asks for a real-funds acknowledgement first. Moth is experimental and unaudited, comes with no support or warranty, and is not for production use: don't keep funds you care about in it.
 
 The engine page, the native prover and the ledger WASM build live in [`mobile/shared`](../shared), which the [Android app](../android/README.md) uses too. Paths below are relative to `mobile/ios`.
 
@@ -39,7 +39,7 @@ moth wallet worker                packages/extension/lib/offscreen/wallet-worker
                                   wallet SDK + ledger WASM, off the page's main thread
    │  HTTP to 127.0.0.1:6300
    ▼
-native prover (../shared)         midnight-ledger 8.1.3 (proof-server/), in-process, via native/ (C ABI)
+native prover (../shared)         midnight-ledger 9.1.0.2 (proof-server/), in-process, via native/ (C ABI)
 ```
 
 - **The engine is the extension's wallet worker**, so the app gets moth's sync, pre-seed, DUST handling, transfers and connector operations without forking them. `../shared/engine/main.ts` stands in for the extension's service worker:
@@ -51,11 +51,11 @@ native prover (../shared)         midnight-ledger 8.1.3 (proof-server/), in-proc
   - with `WhenPasscodeSetThisDeviceOnly`, so it is never synced or backed up.
 
   Moth's keystore encrypts the recovery phrase with that passphrase (scrypt + AES-GCM, in the engine's IndexedDB). The recovery phrase is the only backup.
-- **Native services.** The engine page has no port: `EngineScheme` serves it from the app bundle at `moth://engine/`, a fixed origin that keeps IndexedDB persistent (see `docs/architecture.md`). `../shared/native/` runs one server in the app's own process, the proof server on `127.0.0.1:6300`, vendored from midnight-ledger `ledger-8.1.3` (`../shared/proof-server/`; its README lists the changes):
+- **Native services.** The engine page has no port: `EngineScheme` serves it from the app bundle at `moth://engine/`, a fixed origin that keeps IndexedDB persistent (see `docs/architecture.md`). `../shared/native/` runs one server in the app's own process, the proof server on `127.0.0.1:6300`, vendored from midnight-ledger `ledger-9.1.0.2`, so it proves for ledger 9 only (`../shared/proof-server/`; its README lists the changes):
   - It installs no tracing subscriber, because the proof server logs spend keys at debug level.
   - It answers only the `moth://engine` origin. A request from any other page (for example an http page on localhost open in the DApp browser) is refused with 400 before it reaches a handler.
 - **Locking.** The wallet locks when the app goes to the background and when the user taps the lock. Locking stops sync and drops the seed.
-- **Network:** preview (the default for new wallets) or preprod, on moth's default endpoints for each (`mothNetworks` in `Moth/Wallet/WalletModel.swift`).
+- **Network:** preview (the default for new wallets), preprod, devnet, qanet, local and undeployed, on moth's default endpoints for each, which Endpoint URLs can override (`mothNetworks` in `Moth/Wallet/WalletModel.swift`). Mainnet is offered only with Developer mode on, after a real-funds confirmation; while an account is on it, the wallet, send, Cardano and DApp approval screens all repeat that warning (`Moth/Views/MainnetCaveat.swift`).
 
 ## Build and run
 
@@ -65,12 +65,10 @@ Prerequisites:
 - Xcode 16 or later
 - Rust with the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets
 - For a phone: an Apple developer team
-- For `LEDGER=src`, also: `wasm-pack`, the `wasm32-unknown-unknown` target, and a wasm-capable clang (`brew install llvm`)
 
 ```sh
 cd mobile/ios
-../shared/scripts/build-ledger-wasm.sh       # optional: fixed ledger WASM into ../shared/vendor/ (see below)
-LEDGER=src ../shared/scripts/build-engine.sh # ../shared/engine/dist; rerun when moth's packages change
+../shared/scripts/build-engine.sh  # ../shared/engine/dist; rerun when moth's packages change
 open Moth.xcodeproj                # or build from the command line:
 
 scripts/ui-test.sh                 # simulator UI test (fresh install, Face ID auto-matched)
@@ -79,19 +77,12 @@ DEVICE=<udid> scripts/device.sh install
 DEVICE=<udid> scripts/device.sh launch   # the phone must be unlocked
 ```
 
-A checkout that built the fixed ledger before the shared code moved to `mobile/shared` still
-has it in `mobile/ios/vendor/`, which git ignores. Move it, or `build-engine.sh` rebuilds it
-(and needs the wasm toolchain above):
-
-```sh
-cd mobile/ios
-mkdir -p ../shared/vendor && mv vendor/ledger-v8 ../shared/vendor/
-ln -sfn "$(cd ../.. && pwd)/node_modules" ../shared/vendor/node_modules
-```
+An older checkout may still have a source-built ledger WASM in `mobile/ios/vendor/` or
+`mobile/shared/vendor/` (both ignored by git). Nothing uses it any more; delete it.
 
 Xcode builds the native library itself (`scripts/build-native.sh`, the "Build moth-native" phase), then copies the engine and proving keys into the app (`scripts/bundle-resources.sh`). Get the phone's UDID from `xcrun devicectl list devices`.
 
-**Proving keys.** The wallet circuits' keys and the SRS up to 2^17 are bundled from `~/.cache/midnight/zk-params` (override with `MIDNIGHT_PP`). If they aren't there, the in-app prover downloads them on first use.
+**Proving keys.** The wallet circuits' ledger-9 keys (`zswap/10`, `dust/10`) and the SRS up to 2^17 are bundled from `~/.cache/midnight/zk-params` (override with `MIDNIGHT_PP`). If they aren't there, the in-app prover downloads them on first use. An install that already copied an older bundle into its caches keeps that copy and downloads the ledger-9 keys on its first proof.
 
 **Pre-seed.** The engine bundles the extension's `packages/extension/public/preseed`. Set `PRESEED_DIR` to use a newer `moth preseed export`.
 
@@ -124,11 +115,18 @@ Internal testers (members of the App Store Connect team) can install a build as 
 
 ## DUST restore time
 
-On every launch, moth restores the wallet's cached DUST state with `DustLocalState.deserialize`. With the published `@midnightntwrk/ledger-v8` WASM, that one call takes about a minute on preprod. It now runs in the worker, so the UI stays responsive, but sync waits for it.
+On every launch, moth restores the wallet's cached DUST state with `DustLocalState.deserialize`. With the published `@midnightntwrk/ledger-v8` WASM, that one call took about a minute on preprod.
 
-The cause is in the ledger. Its deserializer cloned a map with one entry per node, once for every node it loaded, so the cost grew quadratically. Upstream fixed it in midnight-ledger `bccf2210` ("wrap IrLoader key_to_child_repr in Rc"), but no published 8.x release includes that commit, up to and including 8.1.3. `ledger-9.1.0.0`, which moth runs from the v9 fork, does.
+The cause was in the ledger. Its deserializer cloned a map with one entry per node, once for every node it loaded, so the cost grew quadratically. Upstream fixed it in midnight-ledger `bccf2210` ("wrap IrLoader key_to_child_repr in Rc"). No published 8.x release includes that commit, up to and including 8.1.3; `ledger-9.1.0.2`, the source of `@midnightntwrk/ledger-v9` 1.0.2, does.
 
-Measured with the same 6.9 MB preprod DUST state on an M5 Max:
+From the ledger-9 fork on, the DUST wallet keeps its state in ledger-v9, so the published package is fast enough and the engine no longer builds the ledger from source. With the same 7.1 MB preprod DUST state, in Node on an Apple-silicon Mac:
+
+| Build | Deserialize |
+|---|---|
+| npm `@midnightntwrk/ledger-v8@8.1.3` (WASM) | 102.4 s |
+| npm `@midnightntwrk/ledger-v9@1.0.2` (WASM) | 1.2 s |
+
+Both re-serialize the state to identical bytes. Earlier measurements on ledger 8 (M5 Max, 6.9 MB state):
 
 | Build | Deserialize |
 |---|---|
@@ -138,9 +136,7 @@ Measured with the same 6.9 MB preprod DUST state on an M5 Max:
 | Native Rust, `ledger-8.1.3` | 13.5 s |
 | Native Rust, with the fix | 0.34 s |
 
-The patched build re-serializes the state to identical bytes and has the same exports and typings as the npm package it replaces. Why the npm build is so much slower than a plain source build of the same tag isn't known; build settings are the likeliest cause.
-
-`../shared/scripts/build-ledger-wasm.sh` builds the `ledger-8.1.3` tag, the release `@midnightntwrk/ledger-v8` 8.1.3 is built from, with the fix applied (`../shared/scripts/ledger-irloader-rc.patch`, the upstream diff unchanged) into `../shared/vendor/`, and `LEDGER=src ../shared/scripts/build-engine.sh` uses it instead of the npm package. That's a stopgap until a published ledger-v8 includes the fix. The extension, TUI and CLI are affected in the same way.
+A wallet whose cache still holds a pre-fork (ledger-v8) DUST state pays the slow restore once more; the state is saved in ledger-v9 form after that.
 
 ## Known gaps
 

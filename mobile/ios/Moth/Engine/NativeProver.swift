@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Midnight proof server (vendored ledger-8.1.3), running in-process.
+/// The Midnight proof server (vendored ledger-9.1.0.2), running in-process.
 ///
 /// The wallet SDK's prover client accepts only http(s) URLs, so proofs go to the loopback
 /// server at `url`; moth://engine/prover/ (EngineScheme) reaches the same endpoints with no socket.

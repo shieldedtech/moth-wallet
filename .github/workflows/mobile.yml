@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # Both apps are built from mobile/shared (engine page, native prover, ledger WASM build)
+      # Both apps are built from mobile/shared (engine page, native prover)
       # and the packages the engine is built from, so a change there builds both; the
       # packages count only on main. A manual run, or a push whose base commit is unknown,
       # builds both.
@@ -113,34 +113,7 @@ jobs:
         run: yarn turbo run build --filter=@shieldedtech/moth-browser... --filter=@shieldedtech/moth-mock-dapp
 
       - name: Install Rust targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown
-
-      - name: Restore patched ledger WASM
-        id: ledger-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mobile/shared/vendor/ledger-v8
-          key: ledger-v8-${{ hashFiles('mobile/shared/scripts/build-ledger-wasm.sh', 'mobile/shared/scripts/ledger-irloader-rc.patch', 'yarn.lock') }}
-
-      # Apple's clang cannot target wasm32, which the ledger's C dependencies need.
-      - name: Install ledger toolchain
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        run: brew install llvm wasm-pack
-
-      - name: Build patched ledger WASM
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        run: ../shared/scripts/build-ledger-wasm.sh
-
-      - name: Save patched ledger WASM
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mobile/shared/vendor/ledger-v8
-          key: ${{ steps.ledger-cache.outputs.cache-primary-key }}
-
-      # The cached build has no node_modules link; the generated glue imports through it.
-      - name: Link ledger dependencies
-        run: ln -sfn "$GITHUB_WORKSPACE/node_modules" ../shared/vendor/node_modules
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
       - name: Build engine
         run: ../shared/scripts/build-engine.sh
@@ -204,39 +177,7 @@ jobs:
         run: yarn turbo run build --filter=@shieldedtech/moth-browser...
 
       - name: Install Rust targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
-
-      # The iOS job caches the same build, but caches don't cross from macOS to Linux.
-      - name: Restore patched ledger WASM
-        id: ledger-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mobile/shared/vendor/ledger-v8
-          key: ledger-v8-linux-${{ hashFiles('mobile/shared/scripts/build-ledger-wasm.sh', 'mobile/shared/scripts/ledger-irloader-rc.patch', 'yarn.lock') }}
-
-      - name: Install ledger toolchain
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm
-          cargo install wasm-pack --locked
-
-      - name: Build patched ledger WASM
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        env:
-          LLVM_BIN: /usr/bin
-        run: ../shared/scripts/build-ledger-wasm.sh
-
-      - name: Save patched ledger WASM
-        if: steps.ledger-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mobile/shared/vendor/ledger-v8
-          key: ${{ steps.ledger-cache.outputs.cache-primary-key }}
-
-      # The cached build has no node_modules link; the generated glue imports through it.
-      - name: Link ledger dependencies
-        run: ln -sfn "$GITHUB_WORKSPACE/node_modules" ../shared/vendor/node_modules
+        run: rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Build engine
         run: ../shared/scripts/build-engine.sh

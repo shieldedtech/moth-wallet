@@ -5,7 +5,13 @@ import WebKit
 struct BrowserView: View {
     @EnvironmentObject private var model: WalletModel
     @StateObject private var browser = DAppBrowser()
+    @StateObject private var library = BrowserLibrary()
     @State private var address = ""
+    /// The start page covers the web view: at launch with no home page, and after the home
+    /// button when home is the start page.
+    @State private var showingStart = true
+    @State private var started = false
+    @FocusState private var editingAddress: Bool
 
     var body: some View {
         NavigationStack {
@@ -16,29 +22,101 @@ struct BrowserView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .onSubmit { browser.open(address) }
-                    Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("Reload")
+                        .focused($editingAddress)
+                        .onSubmit { go(address) }
+                    if browser.isLoading {
+                        Button { browser.webView.stopLoading() } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel("Stop")
+                    } else {
+                        Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise") }
+                            .accessibilityLabel("Reload")
+                            .disabled(showingStart)
+                    }
+                    pageMenu
                 }
                 .padding(8)
+                if browser.isLoading {
+                    ProgressView(value: browser.progress).tint(Theme.accent)
+                }
                 if let refusal = browser.refusal {
                     Text(refusal).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
                 }
-                DAppWebView(browser: browser)
+                ZStack {
+                    DAppWebView(browser: browser)
+                    if showingStart {
+                        BrowserStartPage(library: library) { go($0) }
+                    }
+                }
             }
-            .navigationTitle(browser.title.isEmpty ? "Browser" : browser.title)
+            .navigationTitle(showingStart ? "Browser" : (browser.title.isEmpty ? "Browser" : browser.title))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .bottomBar) {
-                    Button { browser.webView.goBack() } label: { Image(systemName: "chevron.backward") }
+                    Button { showingStart = false; browser.webView.goBack() } label: { Image(systemName: "chevron.backward") }
                         .disabled(!browser.canGoBack)
+                        .accessibilityLabel("Back")
                     Spacer()
-                    Button { browser.webView.goForward() } label: { Image(systemName: "chevron.forward") }
+                    Button { showingStart = false; browser.webView.goForward() } label: { Image(systemName: "chevron.forward") }
                         .disabled(!browser.canGoForward)
+                        .accessibilityLabel("Forward")
+                    Spacer()
+                    Button { goHome() } label: { Image(systemName: "house") }
+                        .accessibilityLabel("Home")
+                    Spacer()
+                    Button { library.toggleBookmark(title: browser.title, url: browser.url) } label: {
+                        Image(systemName: library.isBookmarked(browser.url) ? "star.fill" : "star")
+                    }
+                    .disabled(showingStart || browser.url.isEmpty)
+                    .accessibilityLabel(library.isBookmarked(browser.url) ? "Remove bookmark" : "Bookmark")
+                    Spacer()
+                    if let url = URL(string: browser.url), !showingStart {
+                        ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                    } else {
+                        Image(systemName: "square.and.arrow.up").foregroundStyle(.tertiary)
+                    }
                 }
             }
-            .onAppear { browser.model = model }
-            .onChange(of: browser.url) { address = browser.url }
+            .onAppear {
+                browser.model = model
+                browser.onVisit = { [weak library] title, url in library?.recordVisit(title: title, url: url) }
+                // Open the home page once, when the browser first appears.
+                if !started {
+                    started = true
+                    if !library.homePage.isEmpty { go(library.homePage) }
+                }
+            }
+            .onChange(of: browser.url) { if !editingAddress { address = browser.url } }
+            .onChange(of: showingStart) { if showingStart && !editingAddress { address = "" } }
+        }
+    }
+
+    private var pageMenu: some View {
+        Menu {
+            if !showingStart, !browser.url.isEmpty {
+                Button { library.setHomePage(browser.url) } label: { Label("Set this page as home", systemImage: "house") }
+            }
+            Button { library.setHomePage("") } label: { Label("Use start page as home", systemImage: "list.star") }
+                .disabled(library.homePage.isEmpty)
+            Button { showingStart = true } label: { Label("Bookmarks and recent", systemImage: "book") }
+            if !library.recents.isEmpty {
+                Button(role: .destructive) { library.clearRecents() } label: { Label("Clear recent sites", systemImage: "clock.arrow.circlepath") }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Browser options")
+    }
+
+    private func go(_ text: String) {
+        editingAddress = false
+        if browser.open(text) { showingStart = false }
+    }
+
+    private func goHome() {
+        if library.homePage.isEmpty {
+            showingStart = true
+        } else {
+            go(library.homePage)
         }
     }
 }
@@ -52,6 +130,10 @@ final class DAppBrowser: NSObject, ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var refusal: String?
+    @Published var isLoading = false
+    @Published var progress = 0.0
+    /// Called with each finished main-frame page's title and address, for recent sites.
+    var onVisit: ((String, String) -> Void)?
     private var observations: [NSKeyValueObservation] = []
 
     override init() {
@@ -74,15 +156,25 @@ final class DAppBrowser: NSObject, ObservableObject {
             webView.observe(\.title) { [weak self] web, _ in MainActor.assumeIsolated { self?.title = web.title ?? "" } },
             webView.observe(\.canGoBack) { [weak self] web, _ in MainActor.assumeIsolated { self?.canGoBack = web.canGoBack } },
             webView.observe(\.canGoForward) { [weak self] web, _ in MainActor.assumeIsolated { self?.canGoForward = web.canGoForward } },
+            webView.observe(\.isLoading) { [weak self] web, _ in MainActor.assumeIsolated { self?.isLoading = web.isLoading } },
+            webView.observe(\.estimatedProgress) { [weak self] web, _ in MainActor.assumeIsolated { self?.progress = web.estimatedProgress } },
         ]
     }
 
-    func open(_ text: String) {
+    /// Loads `text` as an address; false if it is not one Moth will open.
+    @discardableResult
+    func open(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
-        guard let url = URL(string: candidate) else { return }
+        guard let url = URL(string: candidate) else {
+            refusal = "That isn't a web address."
+            return false
+        }
         refusal = Self.refusal(for: url)
-        if refusal == nil { webView.load(URLRequest(url: url)) }
+        guard refusal == nil else { return false }
+        webView.load(URLRequest(url: url))
+        return true
     }
 
     /// Why a page may not talk to Moth, or nil if it may.
@@ -113,6 +205,11 @@ extension DAppBrowser: WKNavigationDelegate {
         }
         refusal = nil
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url?.absoluteString else { return }
+        onVisit?(webView.title ?? "", url)
     }
 }
 

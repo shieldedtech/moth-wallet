@@ -20,6 +20,8 @@ import { DEFAULT_NETWORKS, canonicalNetworkId, type NetworkConfig } from '@shiel
 declare global {
   interface Window {
     MOTH_PROVER_URL?: string;
+    /** Node and indexer URL overrides by network, injected by Swift (Engine.startScript). */
+    MOTH_ENDPOINTS?: Record<string, { nodeUrl?: string; indexerUrl?: string; nodeRelayUrl?: string }>;
     webkit?: { messageHandlers?: Record<string, { postMessage(v: unknown): void }> };
   }
 }
@@ -125,11 +127,61 @@ function onHostEvent<E extends HostEvent>(event: E, data: HostEventData[E]): voi
 
 const prover = { type: 'server', url: window.MOTH_PROVER_URL ?? 'http://127.0.0.1:6300' } as const;
 
+/** User-set node and indexer URLs, per canonical network id (the extension's customEndpoints).
+ *  Swift persists them and pushes them after every engine load. */
+export interface EndpointOverride {
+  nodeUrl?: string;
+  indexerUrl?: string;
+  /** Set when the network has a node auth header: the loopback relay (NodeAuthRelay.swift)
+   *  the engine dials instead of the node, which adds the header. Never shown to DApps. */
+  nodeRelayUrl?: string;
+}
+const endpointOverrides = new Map<string, EndpointOverride>();
+// Swift injects the saved overrides before this module runs (Engine.startScript).
+for (const [network, override] of Object.entries(window.MOTH_ENDPOINTS ?? {})) {
+  try {
+    setEndpointOverride(network, override);
+  } catch {
+    /* an unknown network id from an older build: ignore it */
+  }
+}
+
+export function setEndpointOverride(network: string, override: EndpointOverride): void {
+  const id = canonicalNetworkId(network);
+  const clean: EndpointOverride = {
+    ...(override.nodeUrl ? { nodeUrl: override.nodeUrl } : {}),
+    ...(override.indexerUrl ? { indexerUrl: override.indexerUrl } : {}),
+    ...(override.nodeRelayUrl ? { nodeRelayUrl: override.nodeRelayUrl } : {}),
+  };
+  if (Object.keys(clean).length === 0) endpointOverrides.delete(id);
+  else endpointOverrides.set(id, clean);
+}
+
+/** The preset URLs for `network`, before any override. */
+export function defaultEndpoints(network: string): { nodeUrl: string; indexerUrl: string } {
+  const base = DEFAULT_NETWORKS[canonicalNetworkId(network)];
+  if (!base) throw new Error(`unknown network: ${network}`);
+  return { nodeUrl: base.nodeUrl, indexerUrl: base.indexerUrl };
+}
+
 export function networkConfig(network: string): NetworkConfig {
   const id = canonicalNetworkId(network);
   const base = DEFAULT_NETWORKS[id];
   if (!base) throw new Error(`unknown network: ${network}`);
-  return { id, nodeUrl: base.nodeUrl, indexerUrl: base.indexerUrl, prover } as NetworkConfig;
+  const override = endpointOverrides.get(id) ?? {};
+  return {
+    id,
+    nodeUrl: override.nodeRelayUrl ?? override.nodeUrl ?? base.nodeUrl,
+    indexerUrl: override.indexerUrl ?? base.indexerUrl,
+    prover,
+  } as NetworkConfig;
+}
+
+/** The node URL the user chose (or the preset): what DApps and the settings screen see, even
+ *  while the engine dials it through the auth relay. */
+export function publicNodeUrl(network: string): string {
+  const id = canonicalNetworkId(network);
+  return endpointOverrides.get(id)?.nodeUrl ?? defaultEndpoints(network).nodeUrl;
 }
 
 export async function tipHeight(network: string): Promise<number | undefined> {
@@ -154,6 +206,8 @@ export interface Session {
   readonly unlocked: UnlockedWallet;
   /** The recovery phrase, for Cardano signing; absent for wallets imported from a seed. */
   readonly mnemonic?: string;
+  /** Phrases of this wallet's imported Cardano accounts, by account id. */
+  readonly cardanoImported: Map<string, string>;
 }
 
 /** Unlocked wallets by name; their secrets never leave this page. */
@@ -181,6 +235,9 @@ export interface PlainBalances {
   subProgress: WalletBalances['subProgress'];
   /** Whether each sub-wallet is synced. Wins over subProgress: one with nothing to apply reports 0/0 but is done. */
   subSynced: { shielded: boolean; unshielded: boolean; dust: boolean };
+  /** Overall sync progress, 0..1, and the estimated seconds left (null when unknown), as the extension shows them. */
+  percentage: number;
+  etaSeconds: number | null;
   /** DUST capacity and generation; amounts in SPECK or STAR as decimal strings. */
   dustGeneration: {
     limit: string;
@@ -206,6 +263,8 @@ export function plainBalances(b: WalletBalances): PlainBalances {
       unshielded: b.syncProgress.unshieldedSynced,
       dust: b.syncProgress.dustSynced,
     },
+    percentage: b.syncProgress.percentage,
+    etaSeconds: b.syncProgress.etaSeconds,
     dustGeneration: g
       ? {
           limit: String(g.limit),
