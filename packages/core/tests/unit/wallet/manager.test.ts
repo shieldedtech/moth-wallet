@@ -331,3 +331,191 @@ describe('WalletManager local network', () => {
     expect(stored.network).toBe('local');
   });
 });
+
+// A keystore is a file on disk. Anything that can write to ~/.moth — a sync
+// bug, a restored backup, a hostile process — can hand unlock() field lengths
+// the cipher was never meant to see. These four guards run before
+// decryptKeystore and reject the keystore outright (CWE-20).
+//
+// Each guard carries a distinct message, and that is what makes these tests
+// meaningful: if a guard were dropped, the malformed field would reach
+// chacha20poly1305 and the failure would surface as an opaque cipher or
+// decryption error instead. Asserting the exact message is asserting that the
+// crafted keystore stopped at the boundary.
+//
+// The guards check lengths, so they only see fields that exist. A keystore with
+// a field absent or null fails earlier and worse: readKeystore does
+// `new Uint8Array(Object.values(keystore.salt))` before any guard runs, which
+// throws `TypeError: Cannot convert undefined or null to object`. That is the
+// opaque failure these guards exist to prevent; a hand-edited or foreign-format
+// keystore produces it (a truncated write fails earlier, in JSON.parse).
+//
+// The guards also live only on the unlock path. exportSeedHex and exportPhrase
+// go from readKeystore straight to decryption, so a wrong-length field reaches
+// the KDF and the cipher there.
+//
+// Both gaps are written as `it.fails` at the end of this describe: they state
+// the expected behaviour and pass while the defect stands, so the day a guard
+// lands they fail and must be turned into plain `it`.
+//
+// None of these forge a decryptable keystore. Only the two export-path nonce
+// tests pay for a scrypt derivation, because no guard stops them before the KDF.
+describe('WalletManager corrupted-keystore guards', () => {
+  const encoder = new TextEncoder();
+  const KEYSTORE_KEY = 'wallets/dave.keystore';
+
+  /** A structurally valid v2 keystore with every field at its correct length.
+   *  The ciphertext is not decryptable and does not need to be: these tests
+   *  only reach the length checks. */
+  function wellFormed() {
+    return {
+      version: 2,
+      algorithm: 'chacha20-poly1305',
+      salt: new Uint8Array(32),
+      nonce: new Uint8Array(12),
+      ciphertext: new Uint8Array(48),
+      tag: new Uint8Array(16),
+    };
+  }
+
+  /** A WalletManager whose storage holds exactly this keystore, at the key
+   *  unlock() reads. Returns the manager rather than the unlock promise so a
+   *  rejection surfaces at the assertion, not at the helper call. */
+  async function managerWith(keystore: Record<string, unknown>): Promise<WalletManager> {
+    const storage = new MemoryStorage();
+    await storage.write(KEYSTORE_KEY, encoder.encode(JSON.stringify(keystore)));
+    return new WalletManager(storage);
+  }
+
+  it('rejects a salt that is not 32 bytes', async () => {
+    const short = await managerWith({ ...wellFormed(), salt: new Uint8Array(31) });
+    await expect(short.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid salt length',
+    );
+
+    const long = await managerWith({ ...wellFormed(), salt: new Uint8Array(33) });
+    await expect(long.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid salt length',
+    );
+  });
+
+  it('rejects a nonce that is not 12 bytes', async () => {
+    // A short nonce is the classic way to weaken an AEAD; the length check is
+    // the cheap half of not letting one through.
+    const short = await managerWith({ ...wellFormed(), nonce: new Uint8Array(8) });
+    await expect(short.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid nonce length',
+    );
+
+    const long = await managerWith({ ...wellFormed(), nonce: new Uint8Array(13) });
+    await expect(long.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid nonce length',
+    );
+  });
+
+  it('rejects an auth tag that is not 16 bytes', async () => {
+    // A truncated tag is a truncated forgery cost. Poly1305 tags are 16 bytes,
+    // always.
+    const short = await managerWith({ ...wellFormed(), tag: new Uint8Array(15) });
+    await expect(short.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid auth tag length',
+    );
+
+    const long = await managerWith({ ...wellFormed(), tag: new Uint8Array(17) });
+    await expect(long.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid auth tag length',
+    );
+  });
+
+  it('rejects an empty ciphertext', async () => {
+    const manager = await managerWith({ ...wellFormed(), ciphertext: new Uint8Array(0) });
+    await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: empty ciphertext',
+    );
+  });
+
+  it('reports the first bad field when several are wrong', async () => {
+    // Checked in declaration order — salt, nonce, tag, ciphertext — so a
+    // keystore that is wrong everywhere still gives one deterministic message
+    // rather than whichever the cipher happened to trip over.
+    const manager = await managerWith({
+      ...wellFormed(),
+      salt: new Uint8Array(1),
+      nonce: new Uint8Array(1),
+      tag: new Uint8Array(1),
+      ciphertext: new Uint8Array(0),
+    });
+
+    await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(
+      'Corrupted keystore: invalid salt length',
+    );
+  });
+
+  it('reports a missing wallet before any field check', async () => {
+    const manager = new WalletManager(new MemoryStorage());
+    await expect(manager.unlock('nobody', 'any passphrase')).rejects.toThrow('Wallet "nobody" not found');
+  });
+
+  it('runs the same guards on unlockWithSeedHex, the unlock the extension uses', async () => {
+    // Both unlocks share one keystore-opening step today. Pinned separately so a
+    // guard moved into unlock() alone cannot leave the extension's path open.
+    const cases = [
+      [{ salt: new Uint8Array(31) }, 'Corrupted keystore: invalid salt length'],
+      [{ nonce: new Uint8Array(13) }, 'Corrupted keystore: invalid nonce length'],
+      [{ tag: new Uint8Array(17) }, 'Corrupted keystore: invalid auth tag length'],
+      [{ ciphertext: new Uint8Array(0) }, 'Corrupted keystore: empty ciphertext'],
+    ] as const;
+    for (const [override, message] of cases) {
+      const manager = await managerWith({ ...wellFormed(), ...override });
+      await expect(manager.unlockWithSeedHex('dave', 'any passphrase')).rejects.toThrow(message);
+    }
+  });
+
+  it('names the field and nothing else in the guard message', async () => {
+    // The message reaches the CLI and the extension UI. It must not echo
+    // keystore bytes, lengths or offsets back to the caller (CWE-209).
+    const manager = await managerWith({ ...wellFormed(), salt: new Uint8Array(31) });
+    // Two-arm `then` rather than `.catch(e => e as Error)`: the catch form
+    // widens the result to `UnlockedWallet | Error`, so reading `.message` off
+    // it stops compiling the moment tests enter a tsconfig.
+    const err = await manager.unlock('dave', 'any passphrase').then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err?.message).toBe('Corrupted keystore: invalid salt length');
+  });
+
+  // EXPECTED RED: an absent or null field is not guarded and surfaces as a bare
+  // TypeError from readKeystore. One test per field and entry point, so a guard
+  // that covers only some of them flips only those tests.
+  const entryPoints = {
+    unlock: (m: WalletManager) => m.unlock('dave', 'any passphrase'),
+    unlockWithSeedHex: (m: WalletManager) => m.unlockWithSeedHex('dave', 'any passphrase'),
+    exportSeedHex: (m: WalletManager) => m.exportSeedHex('dave', 'any passphrase'),
+    exportPhrase: (m: WalletManager) => m.exportPhrase('dave', 'any passphrase'),
+  };
+  for (const field of ['salt', 'nonce', 'tag', 'ciphertext'] as const) {
+    for (const [entry, call] of Object.entries(entryPoints)) {
+      it.fails(`${entry} rejects a keystore whose ${field} is absent as corrupted`, async () => {
+        const { [field]: _dropped, ...rest } = wellFormed();
+        await expect(call(await managerWith(rest))).rejects.toThrow(/^Corrupted keystore/);
+      });
+    }
+    it.fails(`unlock rejects a keystore whose ${field} is null as corrupted`, async () => {
+      const manager = await managerWith({ ...wellFormed(), [field]: null });
+      await expect(manager.unlock('dave', 'any passphrase')).rejects.toThrow(/^Corrupted keystore/);
+    });
+  }
+
+  // EXPECTED RED: the export paths skip the length guards. One field stands for
+  // all four here: each of these pays a full scrypt derivation, and a guard on
+  // the export paths would be the same four lines unlock already runs.
+  for (const entry of ['exportSeedHex', 'exportPhrase'] as const) {
+    it.fails(`${entry} rejects a nonce that is not 12 bytes as corrupted`, async () => {
+      const manager = await managerWith({ ...wellFormed(), nonce: new Uint8Array(8) });
+      await expect(entryPoints[entry](manager)).rejects.toThrow('Corrupted keystore: invalid nonce length');
+    });
+  }
+});
