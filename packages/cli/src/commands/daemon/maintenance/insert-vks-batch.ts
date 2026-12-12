@@ -100,6 +100,7 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
     const client = await this.connectDaemonOrExit(network.id, walletName, {bind: flags.bind});
     if (!client) return;
 
+    let failed = 0;
     try {
       const state = await client.call<{ready: boolean}>('getState');
       if (!state.ready) {
@@ -134,6 +135,7 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
           this.log(line);
         }
       }
+      failed = result.failed;
     } catch (err) {
       const {category, message} = this.renderDaemonError(err);
       this.outputError(category, message);
@@ -141,6 +143,10 @@ export default class DaemonMaintenanceInsertVksBatch extends BaseCommand {
       return;
     } finally {
       client.close();
+    }
+    if (failed > 0) {
+      process.stderr.write(`\n${failed} circuit(s) failed. Re-run with --skip-existing to retry only the missing ones.\n`);
+      this.exit(2);
     }
   }
 }

@@ -201,6 +201,9 @@ export async function insertVerifierKeys(options: InsertVerifierKeysOptions): Pr
   return insertBatchViaSDK(options);
 }
 
+/** Failures in a row after which the rest of a batch is not attempted. */
+export const MAX_CONSECUTIVE_FAILURES = 3;
+
 async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<BatchInsertResult> {
   const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress} =
     options;
@@ -238,14 +241,6 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     encryptionPublicKey: encPublicKey,
   });
 
-  // ── Per-entry loop ─────────────────────────────────────────────────────
-  // The maintenance authority counter is monotonic per contract, so submits
-  // must be sequential. submitInsertVerifierKeyTx awaits finalisation.
-  const results: BatchEntryResult[] = [];
-  let inserted = 0,
-    skipped = 0,
-    failed = 0;
-
   // Pre-query existing operations once if skip-existing is requested.
   let existingOps = new Set<string>();
   if (skipExisting) {
@@ -265,10 +260,52 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     }
   }
 
+  return runInsertBatch({
+    contractAddress,
+    entries,
+    existing: existingOps,
+    onProgress,
+    insert: async (circuitId, verifierKeyPath) => {
+      const vkBytes = readFileSync(resolvePath(verifierKeyPath));
+      const verifierKey = midnightJs.types.createVerifierKey(new Uint8Array(vkBytes));
+      const result = await (midnightJs.contracts.submitInsertVerifierKeyTx as any)(
+        providers,
+        compiledContract,
+        contractAddress,
+        circuitId,
+        verifierKey
+      );
+      return {
+        txHash: result?.public?.txId ?? result?.txId ?? '',
+        blockHeight: result?.public?.blockHeight ?? result?.blockHeight ?? null,
+      };
+    },
+  });
+}
+
+/**
+ * The per-key loop of a batch insert, with the insert itself passed in. Keys go
+ * one at a time, because each insert advances the contract's authority counter.
+ */
+export async function runInsertBatch(args: {
+  contractAddress: string;
+  entries: ReadonlyArray<{circuitId: string; verifierKeyPath: string}>;
+  /** Circuits already defined on chain, which are skipped. */
+  existing: ReadonlySet<string>;
+  insert: (circuitId: string, verifierKeyPath: string) => Promise<{txHash: string; blockHeight: number | null}>;
+  onProgress?: (e: BatchEntryResult) => void;
+}): Promise<BatchInsertResult> {
+  const {contractAddress, entries, existing, insert, onProgress} = args;
+  const results: BatchEntryResult[] = [];
+  let inserted = 0,
+    skipped = 0,
+    failed = 0,
+    consecutiveFailures = 0;
+
   for (const entry of entries) {
     const {circuitId, verifierKeyPath} = entry;
 
-    if (skipExisting && existingOps.has(circuitId)) {
+    if (existing.has(circuitId)) {
       const r: BatchEntryResult = {circuitId, status: 'skipped-existing'};
       results.push(r);
       skipped++;
@@ -277,22 +314,12 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     }
 
     try {
-      const vkBytes = readFileSync(resolvePath(verifierKeyPath));
-      const verifierKey = midnightJs.types.createVerifierKey(new Uint8Array(vkBytes));
-
-      const result = await (midnightJs.contracts.submitInsertVerifierKeyTx as any)(
-        providers,
-        compiledContract,
-        contractAddress,
-        circuitId,
-        verifierKey
-      );
-
+      const result = await insert(circuitId, verifierKeyPath);
       const r: BatchEntryResult = {
         circuitId,
         status: 'inserted',
-        txHash: result?.public?.txId ?? result?.txId ?? '',
-        blockHeight: result?.public?.blockHeight ?? result?.blockHeight ?? null,
+        txHash: result.txHash,
+        blockHeight: result.blockHeight,
       };
       results.push(r);
       inserted++;
@@ -319,13 +346,25 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
         failed++;
       }
       onProgress?.(r);
-      if (!isAlreadyDefined) {
-        // Stop on first hard failure — the authority counter is monotonic
-        // and a failed submit may leave the wallet in a state where subsequent
-        // submits would race against the next counter. Caller can resume.
+      if (isAlreadyDefined) continue;
+      // A failed key is reported and the batch goes on, since each insert reads the
+      // authority counter afresh. A run of failures says the cause is not one key.
+      if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        for (const rest of entries.slice(results.length)) {
+          const skippedEntry: BatchEntryResult = {
+            circuitId: rest.circuitId,
+            status: 'failed',
+            error: `not attempted: the batch stopped after ${MAX_CONSECUTIVE_FAILURES} failures in a row`,
+          };
+          results.push(skippedEntry);
+          failed++;
+          onProgress?.(skippedEntry);
+        }
         break;
       }
+      continue;
     }
+    consecutiveFailures = 0;
   }
 
   return {

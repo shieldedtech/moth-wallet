@@ -1117,7 +1117,10 @@ export function buildWalletHandlers(deps: WalletHandlerDeps): Record<string, Rpc
             skipExisting: params.skipExisting,
             timeoutMs: params.timeoutSec ? params.timeoutSec * 1000 : 120_000,
             onProgress: (e) =>
-              log('info', `[insertVerifierKeys] ${e.circuitId}: ${e.status}${e.txHash ? ` tx=${e.txHash}` : ''}`),
+              log(
+                e.status === 'failed' ? 'warn' : 'info',
+                `[insertVerifierKeys] ${e.circuitId}: ${e.status}${e.txHash ? ` tx=${e.txHash}` : ''}${e.error ? ` error=${e.error}` : ''}`,
+              ),
           });
           return {
             contractAddress: result.contractAddress,
