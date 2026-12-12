@@ -1,6 +1,6 @@
 // A transaction sent straight after another finds the wallet's DUST held by the
 // first until the dust view syncs it. These drive the real contract providers and
-// batch loop over a wallet stub with that behaviour: one DUST coin, booked when a
+// batch loop over a wallet stub with that behaviour: DUST coins booked when a
 // transaction is balanced, and back as change only after a sync delay.
 
 import {describe, expect, it} from 'vitest';
@@ -13,8 +13,14 @@ import {
   createWalletProviderFromHandlers,
   LedgerTransaction,
 } from '@midnight-ntwrk/midnight-js/types';
-import {isDustShortfall, makeContractWalletProviders, waitForPendingDust} from '../../../src/contract/wallet-provider.js';
+import {
+  isDustShortfall,
+  makeContractWalletProviders,
+  waitForDustChange,
+  type ContractWalletProviderOptions,
+} from '../../../src/contract/wallet-provider.js';
 import {MAX_CONSECUTIVE_FAILURES, runInsertBatch, type BatchEntryResult} from '../../../src/contract/maintenance.js';
+import {TimeoutError} from '../../../src/types/errors.js';
 import {finalizedTransaction, unboundTransaction} from '../../helpers/ledger-transactions.js';
 
 const factories = {createWalletProviderFromHandlers, createMidnightProviderFromHandlers};
@@ -23,27 +29,43 @@ const stubKeystore = {signDataAsync: async () => new Uint8Array()} as unknown as
 const dustShortfall = () =>
   new V2.WalletError.InsufficientFundsError({message: 'Insufficient Funds: could not balance dust', tokenType: 'dust'});
 
+const coin = (nonce: number) => ({token: {nonce: BigInt(nonce)}});
+type Coin = ReturnType<typeof coin>;
+
 /**
- * A wallet holding one DUST coin. Balancing books it; once the submitted
- * transaction has been synced, `syncLagMs` later (never, when null), its change
- * is spendable again.
+ * A wallet holding `coins` DUST coins, each enough for one fee. Balancing books
+ * one; the nth submitted transaction's coin comes back as fresh change
+ * `syncLagMs[n]` later (never, when null or absent).
  */
-async function walletWithOneDustCoin(syncLagMs: number | null, coins = 1) {
+async function walletWithDust(opts: {coins?: number; syncLagMs: ReadonlyArray<number | null>; releaseBeforeShortfall?: boolean}) {
   const finalized = await finalizedTransaction('v9');
-  let available = coins;
-  let pending = 0;
+  let nextNonce = 0;
+  let available: Coin[] = Array.from({length: opts.coins ?? 1}, () => coin(nextNonce++));
+  let pending: Coin[] = [];
+  let lastBooked: Coin | undefined;
   let balances = 0;
+  let submits = 0;
   const state$ = new BehaviorSubject<unknown>(null);
-  const emit = () => state$.next({dust: {availableCoins: Array(available).fill({}), pendingCoins: Array(pending).fill({})}});
+  const emit = () => state$.next({dust: {availableCoins: [...available], pendingCoins: [...pending]}});
+  const release = (booked: Coin) => {
+    pending = pending.filter((c) => c !== booked);
+    available = [...available, coin(nextNonce++)];
+    emit();
+  };
   emit();
   const facade = {
     state: () => state$.asObservable(),
     adoptTransaction: (bytes: Uint8Array) => ({bytes}),
     balanceUnboundTransaction: async (handle: unknown) => {
       balances++;
-      if (available === 0) throw dustShortfall();
-      available--;
-      pending++;
+      if (available.length === 0) {
+        // The sync that frees the coin lands between the balancer's read and ours.
+        if (opts.releaseBeforeShortfall && pending.length > 0) release(pending[0]!);
+        throw dustShortfall();
+      }
+      lastBooked = available[0]!;
+      available = available.slice(1);
+      pending = [...pending, lastBooked];
       emit();
       return handle;
     },
@@ -51,28 +73,29 @@ async function walletWithOneDustCoin(syncLagMs: number | null, coins = 1) {
     finalizeRecipe: async () => ({serialize: () => finalized.serialize()}),
     revert: async () => undefined,
     submitTransaction: async () => {
-      if (syncLagMs !== null) {
-        setTimeout(() => {
-          pending--;
-          available++;
-          emit();
-        }, syncLagMs);
-      }
+      const booked = lastBooked!;
+      const lag = opts.syncLagMs[submits++];
+      if (lag !== null && lag !== undefined) setTimeout(() => release(booked), lag);
       return 'tx-id';
     },
   } as unknown as WalletFacade;
-  return {facade, balances: () => balances};
+  return {facade, balances: () => balances, submits: () => submits};
 }
 
 /** Balances and submits one contract transaction, as a midnight-js insert does. */
-async function sendThrough(facade: WalletFacade, dustSettleTimeoutMs = 5_000) {
+async function sendThrough(
+  facade: WalletFacade,
+  settleMs = 5_000,
+  hooks: Pick<ContractWalletProviderOptions, 'beforeSubmit'> = {},
+) {
   const {walletProvider, midnightProvider} = makeContractWalletProviders({
     facade,
     keystore: stubKeystore,
     coinPublicKey: 'coin',
     encryptionPublicKey: 'enc',
     factories,
-    dustSettleTimeoutMs,
+    dustSettleDeadline: () => Date.now() + settleMs,
+    ...hooks,
   });
   const unbound = await unboundTransaction('v9');
   return async () => {
@@ -85,7 +108,7 @@ const entries = (n: number) => Array.from({length: n}, (_, i) => ({circuitId: `c
 
 describe('contract balancing right after another transaction', () => {
   it('waits for the dust change and goes on, key after key', async () => {
-    const wallet = await walletWithOneDustCoin(20);
+    const wallet = await walletWithDust({syncLagMs: [20, 20, 20, 20]});
     const send = await sendThrough(wallet.facade);
     const progress: BatchEntryResult[] = [];
 
@@ -103,23 +126,73 @@ describe('contract balancing right after another transaction', () => {
     expect(wallet.balances()).toBe(7);
   });
 
+  // Waiting for every booking to clear would sit out the slow one, with a coin
+  // that covers the fee already back.
+  it('balances as soon as one coin comes back, while another is still booked', async () => {
+    const wallet = await walletWithDust({coins: 2, syncLagMs: [null, 20]});
+    const send = await sendThrough(wallet.facade, 2_000);
+    await send();
+    await send();
+
+    const started = Date.now();
+    await send();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(wallet.submits()).toBe(3);
+  });
+
+  it('balances again when the coin came back just before the wallet was read', async () => {
+    const wallet = await walletWithDust({syncLagMs: [null], releaseBeforeShortfall: true});
+    const send = await sendThrough(wallet.facade, 60_000);
+    await send();
+
+    await send();
+    expect(wallet.balances()).toBe(3);
+    expect(wallet.submits()).toBe(2);
+  });
+
   it('fails a real shortfall at once, with nothing in flight to wait for', async () => {
-    const wallet = await walletWithOneDustCoin(null, 0);
+    const wallet = await walletWithDust({coins: 0, syncLagMs: []});
     const send = await sendThrough(wallet.facade, 60_000);
 
     const started = Date.now();
     await expect(send()).rejects.toThrow(/could not balance dust/);
     expect(Date.now() - started).toBeLessThan(1_000);
-    expect(wallet.balances()).toBe(1);
+    // One more try, in case the DUST came back just before the wallet was read.
+    expect(wallet.balances()).toBe(2);
   });
 
-  it('gives up when the earlier transaction never settles', async () => {
-    const wallet = await walletWithOneDustCoin(null);
+  it('gives up at the deadline with its own error, and submits nothing', async () => {
+    const wallet = await walletWithDust({syncLagMs: [null]});
     const send = await sendThrough(wallet.facade, 50);
     await send();
 
-    await expect(send()).rejects.toThrow(/could not balance dust/);
-    expect(wallet.balances()).toBe(2);
+    const error = await send().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(TimeoutError);
+    expect((error as Error).message).toMatch(/had not come back by the deadline.*Nothing was submitted/);
+    expect(wallet.submits()).toBe(1);
+  });
+
+  it('does not balance again when signing fails', async () => {
+    const wallet = await walletWithDust({syncLagMs: []});
+    (wallet.facade as any).signRecipe = async () => {
+      throw new Error('signer: could not balance dust');
+    };
+    const send = await sendThrough(wallet.facade);
+
+    await expect(send()).rejects.toThrow(/signer/);
+    expect(wallet.balances()).toBe(1);
+  });
+
+  it('refuses to submit when the pre-submit check throws', async () => {
+    const wallet = await walletWithDust({syncLagMs: []});
+    const send = await sendThrough(wallet.facade, 5_000, {
+      beforeSubmit: () => {
+        throw new Error('abandoned');
+      },
+    });
+
+    await expect(send()).rejects.toThrow(/abandoned/);
+    expect(wallet.submits()).toBe(0);
   });
 });
 
@@ -158,6 +231,88 @@ describe('runInsertBatch', () => {
     expect(result).toMatchObject({total: 6, inserted: 0, failed: 6});
     expect(result.entries[3]!.error).toMatch(/not attempted/);
   });
+
+  // The next key would sign with the same authority counter as one that may still land.
+  it('stops when a submitted key fails, since its transaction may still land', async () => {
+    const attempted: string[] = [];
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(4),
+      existing: new Set(),
+      insert: async (circuitId, _path, attempt) => {
+        attempted.push(circuitId);
+        if (circuitId === 'c1') {
+          attempt.submitted = true;
+          throw new Error('indexer watch failed');
+        }
+        return {txHash: `tx-${circuitId}`, blockHeight: 1};
+      },
+    });
+
+    expect(attempted).toEqual(['c0', 'c1']);
+    expect(result).toMatchObject({inserted: 1, failed: 3});
+    expect(result.entries[1]!.error).toMatch(/indexer watch failed.*may still land/);
+    expect(result.entries[2]!.error).toMatch(/not attempted: the transaction for c1 may still land/);
+  });
+
+  it('abandons a key that runs out of time before submitting, and goes on', async () => {
+    const lateSubmitAllowed: boolean[] = [];
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(2),
+      existing: new Set(),
+      keyTimeoutMs: 30,
+      insert: async (circuitId, _path, attempt) => {
+        if (circuitId === 'c0') {
+          await new Promise((r) => setTimeout(r, 80));
+          // What the providers' pre-submit check reads for this key.
+          lateSubmitAllowed.push(!attempt.abandoned);
+          throw new Error('not submitted');
+        }
+        return {txHash: 'tx-c1', blockHeight: 1};
+      },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(result.entries.map((e) => `${e.circuitId}:${e.status}`)).toEqual(['c0:failed', 'c1:inserted']);
+    expect(result.entries[0]!.error).toMatch(/took longer than/);
+    expect(lateSubmitAllowed).toEqual([false]);
+  });
+
+  it('stops when a key runs out of time after submitting', async () => {
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(3),
+      existing: new Set(),
+      keyTimeoutMs: 30,
+      insert: async (_circuitId, _path, attempt) => {
+        attempt.submitted = true;
+        return new Promise(() => {});
+      },
+    });
+
+    expect(result.entries.map((e) => e.status)).toEqual(['failed', 'failed', 'failed']);
+    expect(result.entries[0]!.error).toMatch(/took longer than.*may still land/);
+    expect(result.entries[1]!.error).toMatch(/not attempted/);
+  });
+
+  it('reports every key once, even when the progress callback throws', async () => {
+    const result = await runInsertBatch({
+      contractAddress: 'addr',
+      entries: entries(6),
+      existing: new Set(),
+      insert: async (circuitId) => {
+        if (circuitId === 'c0') return {txHash: 'tx-c0', blockHeight: 1};
+        throw new Error('prover down');
+      },
+      onProgress: () => {
+        throw new Error('log full');
+      },
+    });
+
+    expect(result.entries.map((e) => e.circuitId)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5']);
+    expect(result).toMatchObject({inserted: 1, failed: 5});
+  });
 });
 
 describe('isDustShortfall', () => {
@@ -173,9 +328,22 @@ describe('isDustShortfall', () => {
   });
 });
 
-describe('waitForPendingDust', () => {
-  it('is false without waiting when no DUST is in flight', async () => {
-    const facade = {state: () => new BehaviorSubject({dust: {pendingCoins: []}})} as unknown as WalletFacade;
-    await expect(waitForPendingDust(facade, 60_000)).resolves.toBe(false);
+describe('waitForDustChange', () => {
+  const facadeOf = (state$: BehaviorSubject<unknown>) => ({state: () => state$.asObservable()}) as unknown as WalletFacade;
+
+  it('is idle at once when no DUST is in flight', async () => {
+    const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [], availableCoins: []}});
+    await expect(waitForDustChange(facadeOf(state$), Date.now() + 60_000)).resolves.toBe('idle');
+  });
+
+  it('returns when one of two bookings clears', async () => {
+    const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [coin(1), coin(2)], availableCoins: []}});
+    setTimeout(() => state$.next({dust: {pendingCoins: [coin(2)], availableCoins: [coin(3)]}}), 10);
+    await expect(waitForDustChange(facadeOf(state$), Date.now() + 60_000)).resolves.toBe('changed');
+  });
+
+  it('times out when nothing changes', async () => {
+    const state$ = new BehaviorSubject<unknown>({dust: {pendingCoins: [coin(1)], availableCoins: []}});
+    await expect(waitForDustChange(facadeOf(state$), Date.now() + 20)).resolves.toBe('timeout');
   });
 });

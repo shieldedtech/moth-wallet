@@ -2,6 +2,7 @@
 // replace maintenance authority. Mirrors call.ts: syncs wallet, balances
 // transaction, signs intents, submits.
 
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {readFileSync} from 'node:fs';
 import {resolve as resolvePath} from 'node:path';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
@@ -163,6 +164,7 @@ export interface InsertVerifierKeysOptions {
   skipExisting?: boolean;
   /** Per-entry progress callback (after each tx attempt). */
   onProgress?: (e: BatchEntryResult) => void;
+  /** How long one key may take, from building its transaction to seeing it final. */
   timeoutMs?: number;
 }
 
@@ -205,7 +207,7 @@ export async function insertVerifierKeys(options: InsertVerifierKeysOptions): Pr
 export const MAX_CONSECUTIVE_FAILURES = 3;
 
 async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<BatchInsertResult> {
-  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress} =
+  const {contractAddress, entries, walletKeys, seedHex, network, artifactPath, syncedWallet, projectDir, skipExisting, onProgress, timeoutMs} =
     options;
   // The unshielded signing secret: the pre-derived walletKeys (daemon path), else
   // derived from seedHex (in-process CLI path). D-KM-3.
@@ -239,6 +241,17 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     keystore,
     coinPublicKey,
     encryptionPublicKey: encPublicKey,
+    // The key being inserted, found through the async context so that an abandoned
+    // key's late steps still see its own attempt rather than the next key's.
+    walletHooks: {
+      dustSettleDeadline: () => keyAttempts.getStore()?.deadline,
+      beforeSubmit: () => {
+        const attempt = keyAttempts.getStore();
+        if (!attempt) return;
+        if (attempt.abandoned) throw new WalletError('TIMEOUT', 'The key ran out of time before its transaction was submitted.');
+        attempt.submitted = true;
+      },
+    },
   });
 
   // Pre-query existing operations once if skip-existing is requested.
@@ -265,7 +278,8 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
     entries,
     existing: existingOps,
     onProgress,
-    insert: async (circuitId, verifierKeyPath) => {
+    keyTimeoutMs: timeoutMs,
+    insert: (circuitId, verifierKeyPath, attempt) => keyAttempts.run(attempt, async () => {
       const vkBytes = readFileSync(resolvePath(verifierKeyPath));
       const verifierKey = midnightJs.types.createVerifierKey(new Uint8Array(vkBytes));
       const result = await (midnightJs.contracts.submitInsertVerifierKeyTx as any)(
@@ -279,102 +293,121 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
         txHash: result?.public?.txId ?? result?.txId ?? '',
         blockHeight: result?.public?.blockHeight ?? result?.blockHeight ?? null,
       };
-    },
+    }),
   });
 }
 
+/** One key's insert, as the wallet providers see it. */
+export interface KeyAttempt {
+  /** When the key's DUST wait must give up, as epoch ms. */
+  readonly deadline: number;
+  /** Set once its transaction has been handed to the node. */
+  submitted: boolean;
+  /** Set when the key ran out of time; a transaction not yet submitted then never is. */
+  abandoned: boolean;
+}
+
+const keyAttempts = new AsyncLocalStorage<KeyAttempt>();
+
+/** How long one key may take when the caller sets no timeout. */
+export const DEFAULT_KEY_TIMEOUT_MS = 120_000;
+
 /**
  * The per-key loop of a batch insert, with the insert itself passed in. Keys go
- * one at a time, because each insert advances the contract's authority counter.
+ * one at a time, because each insert signs with the contract's authority counter.
  */
 export async function runInsertBatch(args: {
   contractAddress: string;
   entries: ReadonlyArray<{circuitId: string; verifierKeyPath: string}>;
   /** Circuits already defined on chain, which are skipped. */
   existing: ReadonlySet<string>;
-  insert: (circuitId: string, verifierKeyPath: string) => Promise<{txHash: string; blockHeight: number | null}>;
+  insert: (circuitId: string, verifierKeyPath: string, attempt: KeyAttempt) => Promise<{txHash: string; blockHeight: number | null}>;
   onProgress?: (e: BatchEntryResult) => void;
+  keyTimeoutMs?: number;
 }): Promise<BatchInsertResult> {
-  const {contractAddress, entries, existing, insert, onProgress} = args;
+  const {contractAddress, entries, existing, insert} = args;
+  const keyTimeoutMs = args.keyTimeoutMs ?? DEFAULT_KEY_TIMEOUT_MS;
   const results: BatchEntryResult[] = [];
-  let inserted = 0,
-    skipped = 0,
-    failed = 0,
-    consecutiveFailures = 0;
-
-  for (const entry of entries) {
-    const {circuitId, verifierKeyPath} = entry;
-
-    if (existing.has(circuitId)) {
-      const r: BatchEntryResult = {circuitId, status: 'skipped-existing'};
-      results.push(r);
-      skipped++;
-      onProgress?.(r);
-      continue;
-    }
-
+  const counts = {inserted: 0, skipped: 0, failed: 0};
+  const record = (r: BatchEntryResult) => {
+    results.push(r);
+    if (r.status === 'inserted') counts.inserted++;
+    else if (r.status === 'skipped-existing') counts.skipped++;
+    else counts.failed++;
+    // Progress is a report: a callback that throws must not change the batch.
     try {
-      const result = await insert(circuitId, verifierKeyPath);
-      const r: BatchEntryResult = {
-        circuitId,
-        status: 'inserted',
-        txHash: result.txHash,
-        blockHeight: result.blockHeight,
-      };
-      results.push(r);
-      inserted++;
-      onProgress?.(r);
-    } catch (err: any) {
-      // Walk the error chain to surface the actual cause (SDK buries it).
-      let msg = err?.message ?? String(err);
-      let cur = err?.cause;
-      for (let i = 0; i < 8 && cur; i++) {
-        if (cur.message) msg = cur.message;
-        if (cur.defect?.message) msg = cur.defect.message;
-        cur = cur.cause;
-      }
-      const isAlreadyDefined = /already defined/i.test(msg);
-      const r: BatchEntryResult = {
-        circuitId,
-        status: isAlreadyDefined ? 'skipped-existing' : 'failed',
-        error: msg,
-      };
-      results.push(r);
-      if (isAlreadyDefined) {
-        skipped++;
-      } else {
-        failed++;
-      }
-      onProgress?.(r);
-      if (isAlreadyDefined) continue;
-      // A failed key is reported and the batch goes on, since each insert reads the
-      // authority counter afresh. A run of failures says the cause is not one key.
-      if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        for (const rest of entries.slice(results.length)) {
-          const skippedEntry: BatchEntryResult = {
-            circuitId: rest.circuitId,
-            status: 'failed',
-            error: `not attempted: the batch stopped after ${MAX_CONSECUTIVE_FAILURES} failures in a row`,
-          };
-          results.push(skippedEntry);
-          failed++;
-          onProgress?.(skippedEntry);
-        }
-        break;
-      }
+      args.onProgress?.(r);
+    } catch {}
+  };
+  const notAttempted = (from: number, why: string) => {
+    for (const rest of entries.slice(from)) record({circuitId: rest.circuitId, status: 'failed', error: `not attempted: ${why}`});
+  };
+  let consecutiveFailures = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const {circuitId, verifierKeyPath} = entries[i]!;
+    if (existing.has(circuitId)) {
+      record({circuitId, status: 'skipped-existing'});
       continue;
     }
-    consecutiveFailures = 0;
+
+    const attempt: KeyAttempt = {deadline: Date.now() + keyTimeoutMs, submitted: false, abandoned: false};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outOfTime = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        attempt.abandoned = true;
+        reject(new WalletError('TIMEOUT', `The key took longer than ${Math.round(keyTimeoutMs / 1000)} s.`));
+      }, keyTimeoutMs);
+    });
+    let outcome: {txHash: string; blockHeight: number | null} | {error: unknown};
+    try {
+      outcome = await Promise.race([insert(circuitId, verifierKeyPath, attempt), outOfTime]);
+    } catch (error) {
+      outcome = {error};
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!('error' in outcome)) {
+      record({circuitId, status: 'inserted', txHash: outcome.txHash, blockHeight: outcome.blockHeight});
+      consecutiveFailures = 0;
+      continue;
+    }
+
+    const msg = causeMessage(outcome.error);
+    if (/already defined/i.test(msg)) {
+      record({circuitId, status: 'skipped-existing', error: msg});
+      continue;
+    }
+    // A key whose transaction reached the node may still land. The next key would sign
+    // with the same authority counter, so the batch stops until that one settles.
+    if (attempt.submitted) {
+      record({circuitId, status: 'failed', error: `${msg} (its transaction was submitted and may still land)`});
+      notAttempted(i + 1, `the transaction for ${circuitId} may still land; once it settles, rerun with --skip-existing`);
+      break;
+    }
+    record({circuitId, status: 'failed', error: msg});
+    // Nothing was submitted, so the next key reads the same counter. A run of
+    // failures says the cause is not one key.
+    if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      notAttempted(i + 1, `the batch stopped after ${MAX_CONSECUTIVE_FAILURES} failures in a row`);
+      break;
+    }
   }
 
-  return {
-    contractAddress,
-    total: entries.length,
-    inserted,
-    skipped,
-    failed,
-    entries: results,
-  };
+  return {contractAddress, total: entries.length, ...counts, entries: results};
+}
+
+/** The innermost message of an SDK error chain, where the actual cause is. */
+function causeMessage(err: any): string {
+  let msg = err?.message ?? String(err);
+  let cur = err?.cause;
+  for (let i = 0; i < 8 && cur; i++) {
+    if (cur.message) msg = cur.message;
+    if (cur.defect?.message) msg = cur.defect.message;
+    cur = cur.cause;
+  }
+  return msg;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
