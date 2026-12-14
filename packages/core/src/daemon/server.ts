@@ -476,6 +476,10 @@ async function dispatchRequest(
     // so a buggy handler can't leak unexpected codes onto the wire.
     const code: RpcErrorCode = err instanceof DaemonProtocolError ? err.code : 'INTERNAL_ERROR';
     log('warn', `client ${ctx.id} method ${req.method} threw [${code}]: ${message}`);
+    // The client gets the message alone, and a wrapped error's cause is often only in
+    // its original stack, so the daemon's own log keeps it.
+    const stack = (err as {originalStack?: unknown})?.originalStack ?? (err instanceof Error ? err.stack : undefined);
+    if (typeof stack === 'string') log('warn', `client ${ctx.id} method ${req.method} stack:\n${stack}`);
     sendFrame(sock, errorResponse(req.id, code, message));
   }
 }
