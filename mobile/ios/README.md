@@ -80,7 +80,7 @@ LEDGER=src ../shared/scripts/build-engine.sh # ../shared/engine/dist; rerun when
 open Moth.xcodeproj                # or build from the command line:
 
 scripts/ui-test.sh                 # simulator UI tests, every class (fresh install per class)
-SUITE=smoke scripts/ui-test.sh     # only the classes pull requests run in CI
+SUITE=smoke scripts/ui-test.sh     # the core wallet flow and the DApp connector only
 TEAM_ID=… DEVICE=<udid> scripts/device.sh build
 DEVICE=<udid> scripts/device.sh install
 DEVICE=<udid> scripts/device.sh launch   # the phone must be unlocked
