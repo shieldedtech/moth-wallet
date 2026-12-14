@@ -352,6 +352,7 @@ export function parseInsertVerifierKeysBatchParams(raw: unknown): DaemonInsertVe
     projectDir: parseOptionalString(p.projectDir, 'insertVerifierKeysBatch.projectDir'),
     skipExisting: p.skipExisting === undefined ? undefined : !!p.skipExisting,
     timeoutSec: requirePositiveTimeoutSec(p.timeoutSec, 'insertVerifierKeysBatch.timeoutSec'),
+    budgetSec: requirePositiveTimeoutSec(p.budgetSec, 'insertVerifierKeysBatch.budgetSec'),
     summary: typeof p.summary === 'string' ? p.summary : undefined,
     details: parseOptionalStringArray(p.details, 'insertVerifierKeysBatch.details'),
   };

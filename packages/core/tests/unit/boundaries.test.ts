@@ -43,6 +43,7 @@ const NODE_BUILTIN_ALLOWLIST = new Set([
   'contract/initial-private-state.ts',
   'contract/maintenance.ts',
   'contract/midnight-js.ts',
+  'contract/runtime-bridge.ts',
   'contract/witness-loader.ts',
   // The daemon is a unix-socket RPC server. It cannot be anything but Node-only.
   'daemon/api-keys.ts',
