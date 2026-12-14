@@ -51,20 +51,25 @@ describe('worker bridge lanes', () => {
   // approved waited behind it. The two lanes are separate threads, so a request on
   // the fast lane is answered while the sync lane is still silent.
   it('answers deriveAppSecret while the sync lane is blocked', async () => {
+    // The lanes outlive a single test, so only what this test posts is looked at.
     const sync = hostRequest('os/syncEnsure', { seedHex: 'ab', walletName: 'w', network: {} as never });
     const syncWorker = lane('moth-wallet-host')!;
-    expect(syncWorker.posted.map((m) => m.method)).toEqual(['os/syncEnsure']);
+    const syncPosted = syncWorker.posted.length;
+    expect(syncWorker.posted.at(-1)!.method).toBe('os/syncEnsure');
 
+    const fastBefore = lane('moth-wallet-fast')?.posted.length ?? 0;
     const derive = hostRequest('os/deriveAppSecret', { seedHex: 'ab', origin: 'https://dapp.example', domain: 'd' });
     const fastWorker = lane('moth-wallet-fast')!;
     expect(fastWorker).not.toBe(syncWorker);
-    expect(fastWorker.posted.map((m) => m.method)).toEqual(['os/deriveAppSecret']);
+    expect(fastWorker.posted).toHaveLength(fastBefore + 1);
+    expect(fastWorker.posted.at(-1)!.method).toBe('os/deriveAppSecret');
+    expect(syncWorker.posted).toHaveLength(syncPosted);
 
     // The sync lane never answers; the derive comes back regardless.
-    fastWorker.answer(fastWorker.posted[0]!.id, { secret: 'ab'.repeat(32) });
+    fastWorker.answer(fastWorker.posted.at(-1)!.id, { secret: 'ab'.repeat(32) });
     await expect(derive).resolves.toEqual({ secret: 'ab'.repeat(32) });
 
-    syncWorker.answer(syncWorker.posted[0]!.id, undefined);
+    syncWorker.answer(syncWorker.posted.at(-1)!.id, undefined);
     await expect(sync).resolves.toBeUndefined();
   });
 
