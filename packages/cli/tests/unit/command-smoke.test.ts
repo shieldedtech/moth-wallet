@@ -16,7 +16,7 @@
 //     the probe that bites.
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -84,20 +84,29 @@ describe('every command renders help', () => {
 
   // Catches a broken flag definition, a bad example, or an import that throws on
   // load. Deliberately not claimed to catch argument-order problems: it does not.
-  it.each(commands.map((c) => c.id))('renders help for `%s`', async (id) => {
-    // A throwaway HOME so a smoke run never reads or writes real wallet state.
+  //
+  // Concurrent because each spawn is ~1.7s of SDK import and little else; the
+  // project's maxConcurrency bounds how many run at once. The context `expect`
+  // keeps each failure attributed to its own command.
+  it.concurrent.for(commands.map((c) => c.id))('renders help for `%s`', { timeout: 70_000 }, async (id, { expect }) => {
+    // A throwaway home, used as cwd too, so a smoke run never reads or writes
+    // real wallet state — not even with MOTH_HOME exported in the developer's
+    // shell, or a `.env` beside the package, which the CLI loads from its cwd.
     const home = mkdtempSync(join(tmpdir(), 'moth-smoke-'));
     let result: { code: number; out: string };
     try {
       const { stdout, stderr } = await run(process.execPath, [ENTRY, ...id.split(' '), '--help'], {
         timeout: 60_000,
-        env: { ...process.env, HOME: home },
+        cwd: home,
+        env: { ...process.env, HOME: home, MOTH_HOME: home },
       });
       result = { code: 0, out: stdout + stderr };
     } catch (err) {
       const e = err as { code?: number; stdout?: string; stderr?: string };
       result = { code: typeof e.code === 'number' ? e.code : 1, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
     expect({ id, code: result.code, out: result.out.slice(0, 300) }).toMatchObject({ code: 0 });
-  }, 70_000);
+  });
 });

@@ -220,6 +220,36 @@ describe('summarizeDustGeneration', () => {
       expect(daysUntil(g.fillTime)).toBe(0);
     });
 
+    // 500 DUST of capacity already full beside a new 185 holding 80: the 105
+    // left climbs at the new coin's rate alone, about four days, not the 26
+    // hours the whole 685 would take.
+    it('does not count on a coin that is already full', () => {
+      const full = 100n * STAR;
+      const fresh = 37n * STAR;
+      const freshCap = fresh * params.nightDustRatio;
+      const held = (freshCap * 80n) / 185n;
+      const coins = [
+        {...coin(full), generatedNow: full * params.nightDustRatio},
+        {...coin(fresh), generatedNow: held},
+      ];
+      const g = summarize([night(fresh)], coins, full * params.nightDustRatio + held);
+
+      expect(daysUntil(g.fillTime)).toBe(4);
+    });
+
+    it('is unchanged while every coin is still filling', () => {
+      const v = 1_000n * STAR;
+      const cap = v * params.nightDustRatio;
+      const coins = [
+        {...coin(v), generatedNow: cap / 2n},
+        {...coin(v), generatedNow: cap / 4n},
+      ];
+      const known = summarize([night(v), night(v)], coins, (cap * 3n) / 4n);
+      const unknown = summarize([night(v), night(v)], [coin(v), coin(v)], (cap * 3n) / 4n);
+
+      expect(known.fillTime).toEqual(unknown.fillTime);
+    });
+
     it('is now once the meter reads full', () => {
       const cap = NIGHT_STAR * params.nightDustRatio;
       const g = summarize([night(NIGHT_STAR)], [coin(NIGHT_STAR)], cap);
