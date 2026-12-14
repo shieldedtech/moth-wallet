@@ -246,6 +246,38 @@ describe('sync-service teardown', () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  // An approval can be raised without a port or an op, so it does not cancel the timer.
+  it('does not exit when an approval is raised during the debounce', async () => {
+    vi.useFakeTimers();
+    const { port, disconnect } = fakePort();
+    sync.addPort(port);
+    disconnect();
+    hasPendingApproval.mockReturnValue(true);
+
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+    expect(getSettings).not.toHaveBeenCalled();
+    expect(syncStop).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('does not exit when a window opens while the idle check reads the settings', async () => {
+    let answer: (settings: { autoLockMinutes: number | null }) => void = () => {};
+    getSettings.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.useFakeTimers();
+    const { port, disconnect } = fakePort();
+    sync.addPort(port);
+    disconnect();
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+    sync.addPort(fakePort().port);
+    answer({ autoLockMinutes: 60 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(syncStop).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   describe('with auto-lock set to never', () => {
     const session = { seedHex: 'ab'.repeat(32), walletName: 'Account-2' };
 
