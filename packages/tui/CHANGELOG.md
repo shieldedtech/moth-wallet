@@ -1,5 +1,14 @@
 # @shieldedtech/moth-tui
 
+## 0.16.2
+
+### Patch Changes
+
+- Updated dependencies [2bd9970]
+- Updated dependencies [b85205b]
+- Updated dependencies [900a106]
+  - @shieldedtech/moth-wallet@0.16.2
+
 ## 0.16.1
 
 ### Patch Changes

@@ -1,0 +1,72 @@
+name: Nightly coverage
+
+# The full coverage run, including the seven files pull requests leave out of
+# theirs (scripts/test-coverage-pr.mjs). Under V8 instrumentation their real
+# scrypt derivations and spawned CLI make the full run take about 12 minutes on
+# CI, over the pull-request budget, so their coverage is measured here instead. The tests
+# themselves still run on every pull request, uninstrumented. This run is held
+# to the full-run floors in vitest.config.ts (MOTH_COVERAGE_FULL=1, set by
+# `yarn test:coverage`): higher than a pull request's for core/src/wallet,
+# core/src/cardano and the total, which is where coverage that only the seven
+# files provide is gated. A failure here means a test broke or that coverage
+# fell. Nothing alerts on a failed nightly run yet.
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-coverage
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: Full coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Build packages
+        run: yarn build
+
+      - name: Measure coverage
+        run: yarn test:coverage
+
+      - name: Upload lcov report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-lcov-full
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+
+      # A separate flag, so the full numbers are not compared against the
+      # pull-request runs, which measure less.
+      - name: Publish coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
+          files: coverage/lcov.info
+          flags: unittests-full
+          slug: shieldedtech/moth-wallet
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true

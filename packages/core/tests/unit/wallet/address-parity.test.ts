@@ -6,7 +6,7 @@
  * Reference addresses verified on 2026-05-11.
  */
 
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { deriveAllAddressesFromSeed } from '../../../src/wallet/address.js';
 import { VERIFIED_PREPROD_ADDRESS, testSeedHex } from '../../helpers/seed.js';
 
@@ -30,7 +30,10 @@ const EXPECTED = {
 describe('Address Derivation Parity', () => {
   let addresses: ReturnType<typeof deriveAllAddressesFromSeed>;
 
-  it('should derive addresses from the test mnemonic', async () => {
+  // Derived once in a hook, not in the first test: every test reads it, and
+  // under a shuffled order a test running before the deriving one saw
+  // `undefined` and failed on a TypeError instead of on an address.
+  beforeAll(async () => {
     addresses = deriveAllAddressesFromSeed(await testSeedHex());
   });
 
