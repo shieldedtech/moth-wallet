@@ -86,6 +86,11 @@ describe('summarizeDustGeneration', () => {
 
     expect(g.limit).toBe(v * params.nightDustRatio);
     expect(g.registeredNight).toBe(0n);
+    // Known transient: until the unshielded sub-wallet catches up, the wallet's
+    // own capacity reads as generated from elsewhere.
+    expect(g.registered).toBe(false);
+    expect(g.externalLimit).toBe(v * params.nightDustRatio);
+    expect(g.walletLimit).toBe(0n);
   });
 
   it('reports nothing to generate from once all NIGHT is spent', () => {
