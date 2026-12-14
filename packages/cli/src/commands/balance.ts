@@ -12,10 +12,13 @@ import {getPassphrase} from '../adapters/passphrase.js';
 import {
   unshieldedSplit,
   shieldedCoinRows,
+  dustCapacityLines,
+  dustCapacityReport,
   startWalletSync,
   NIGHT_TOKEN_ID,
   NIGHT_DENOMINATION,
   formatBalance,
+  type DustCapacityReport,
   type SyncedWallet,
   type WalletBalances,
 } from '@shieldedtech/moth-wallet';
@@ -40,6 +43,12 @@ interface BalanceResult {
       readonly unshieldedReserved: string; // raw STARS
     };
     readonly dust: string; // raw SPECK
+    /**
+     * Where the DUST capacity comes from, or null when the wallet reports no
+     * generation. `fromOtherSources` is generated to this wallet by NIGHT it
+     * does not hold, such as cNIGHT registered on Cardano.
+     */
+    readonly dustGeneration: DustCapacityReport | null;
     readonly otherTokens: ReadonlyArray<{
       readonly tokenId: string;
       readonly type: 'unshielded' | 'shielded';
@@ -143,6 +152,7 @@ export default class Balance extends BaseCommand {
             unshieldedReserved: split.reserved.toString(),
           },
           dust: b.dust.toString(),
+          dustGeneration: dustCapacityReport(b.dustGeneration),
           otherTokens,
         },
         ...(flags.coins
@@ -177,6 +187,7 @@ export default class Balance extends BaseCommand {
       this.log(`  total:      ${formatBalance(totalNight, NIGHT_DENOMINATION)}  (${totalNight.toString()} STARS)`);
       this.log('');
       this.log(`DUST:     ${b.dust.toString()} SPECK`);
+      for (const line of dustCapacityLines(b.dustGeneration)) this.log(line);
       if (otherTokens.length > 0) {
         this.log('');
         this.log('Other tokens:');
