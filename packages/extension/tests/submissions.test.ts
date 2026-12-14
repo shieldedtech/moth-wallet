@@ -303,6 +303,15 @@ describe('submission storage', () => {
     expect(await loadSubmissions(store, 'devnet', 'alice')).toHaveLength(1);
   });
 
+  it('reads as empty when the store cannot be read', async () => {
+    const store = new MemoryStore();
+    store.get = async () => {
+      throw new Error('read failed');
+    };
+
+    expect(await loadSubmissions(store, 'devnet', 'alice')).toEqual([]);
+  });
+
   it('treats a corrupted payload as empty', async () => {
     const store = new MemoryStore();
     await store.put(submissionsKey('devnet', 'alice'), '{not json');

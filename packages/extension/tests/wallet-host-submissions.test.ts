@@ -179,6 +179,44 @@ describe('wallet-host submission records', () => {
     });
   });
 
+  describe('a transaction the ledger cannot hash', () => {
+    const unhashable = () => ({
+      transactionHash: () => {
+        throw new Error('no hash');
+      },
+      serialize: () => new Uint8Array([0xbb]),
+    });
+
+    it('is sent without a record', async () => {
+      core.buildTransferTransaction.mockResolvedValue(unhashable());
+      core.submitFinalizedTransaction.mockResolvedValue('facade-id');
+
+      await expect(host.sendTokens(SEED, WALLET, NETWORK, [REQUEST])).resolves.toEqual({ txHash: 'facade-id' });
+
+      expect(await recorded()).toEqual([]);
+    });
+
+    it('reports its failed send without touching the records', async () => {
+      core.buildTransferTransaction.mockResolvedValue(unhashable());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('no relay connection'));
+
+      await expect(host.sendTokens(SEED, WALLET, NETWORK, [REQUEST])).rejects.toThrow('no relay connection');
+
+      expect(core.history).not.toHaveBeenCalled();
+      expect(activityChanges).toEqual([]);
+    });
+
+    it('is submitted for a dApp without a record', async () => {
+      core.adoptTransaction.mockReturnValue(unhashable());
+      core.submitFinalizedTransaction.mockResolvedValue('facade-id');
+
+      await host.transferSubmit(SEED, WALLET, NETWORK, 'bb');
+
+      expect(core.submitFinalizedTransaction).toHaveBeenCalledTimes(1);
+      expect(await recorded()).toEqual([]);
+    });
+  });
+
   describe('with a stalled store', () => {
     afterEach(() => {
       vi.useRealTimers();
@@ -214,6 +252,17 @@ describe('wallet-host submission records', () => {
   });
 
   describe('activityGet', () => {
+    it('drops the record of a submission unseen for longer than the pending window', async () => {
+      const stale: SubmittedTx = { hash: HASH, submittedAt: Date.now() - 25 * 60 * 60 * 1000, kind: 'send' };
+      const fresh: SubmittedTx = { hash: 'f'.repeat(64), submittedAt: Date.now(), kind: 'send' };
+      core.entries.set('activity/preprod/alice/submissions.json', JSON.stringify([stale, fresh]));
+      core.deriveActivity.mockReturnValue([]);
+
+      await host.activityGet(SEED, WALLET, NETWORK);
+
+      expect((await recorded()).map((tx) => tx.hash)).toEqual([fresh.hash]);
+    });
+
     it('leaves out a rejection the wallet never submitted, as a fee estimate records', async () => {
       const estimate = { hash: 'e'.repeat(64), lifecycle: { status: 'rejected' } };
       const failedSend = { hash: HASH, lifecycle: { status: 'rejected' } };
@@ -285,6 +334,22 @@ describe('wallet-host submission records', () => {
       expect(await recorded()).toEqual([
         expect.objectContaining({ hash: HASH, to: REQUEST.to, amount: '120', outputs: 1 }),
       ]);
+    });
+
+    it('forgets the oldest prepared detail once it holds fifty', async () => {
+      const hashOf = (i: number) => i.toString(16).padStart(64, '0');
+      for (let i = 0; i <= 50; i++) {
+        core.buildTransferTransaction.mockResolvedValueOnce(finalizedTx(hashOf(i)));
+        await host.transferBuild(SEED, WALLET, NETWORK, [REQUEST], true);
+      }
+
+      core.adoptTransaction.mockReturnValueOnce(finalizedTx(hashOf(0))).mockReturnValueOnce(finalizedTx(hashOf(50)));
+      await host.transferSubmit(SEED, WALLET, NETWORK, BALANCED_HEX);
+      await host.transferSubmit(SEED, WALLET, NETWORK, BALANCED_HEX);
+
+      const rows = await recorded();
+      expect(rows.find((tx) => tx.hash === hashOf(0))?.to).toBeUndefined();
+      expect(rows.find((tx) => tx.hash === hashOf(50))?.to).toBe(REQUEST.to);
     });
 
     it('records a bare send for a transaction it never prepared', async () => {

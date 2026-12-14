@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { browser } from 'wxt/browser';
 import type { ActivityEntry } from '@shieldedtech/moth-browser';
 import { serializeActivity } from '../lib/messaging/activity-json';
 import { makeBalances } from './balances-fixture';
@@ -12,7 +13,7 @@ vi.mock('../lib/messaging/protocol', async (importOriginal) => ({
   sendMessage: (...args: unknown[]) => sendMessage(...args),
 }));
 
-const { useActivity } = await import('../lib/ui/client');
+const { useActivity, usePanelEvents } = await import('../lib/ui/client');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -107,6 +108,46 @@ describe('useActivity', () => {
     });
 
     expect(seen?.map((row) => row.hash)).toEqual(['c'.repeat(64)]);
+  });
+
+  it('ignores a read that answers after it is unmounted', async () => {
+    let answer!: (payload: string) => void;
+    sendMessage.mockReturnValueOnce(new Promise<string>((resolve) => { answer = resolve; }));
+    await render();
+
+    await act(async () => root.unmount());
+    answer(serializeActivity([entry('d'.repeat(64), false)]));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(seen).toBeNull();
+    root = createRoot(container);
+  });
+
+  it('reads again when the background port reports an activity change', async () => {
+    let deliver!: (event: unknown) => void;
+    const port = {
+      onMessage: { addListener: (listener: (event: unknown) => void) => { deliver = listener; } },
+      onDisconnect: { addListener: () => undefined },
+      postMessage: () => undefined,
+      disconnect: () => undefined,
+    };
+    const connect = vi.spyOn(browser.runtime, 'connect').mockReturnValue(port as never);
+    let reads = 0;
+    sendMessage.mockImplementation(async (method: string) => {
+      if (method === 'activityGet') return serializeActivity(reads++ === 0 ? [] : [entry('e'.repeat(64), true)]);
+      return method === 'approvalPending' ? { approval: null } : null;
+    });
+    function Panel() {
+      usePanelEvents();
+      return <Feed />;
+    }
+    await act(async () => root.render(<Panel />));
+    expect(seen).toEqual([]);
+
+    await act(async () => deliver({ kind: 'activityChanged', hash: 'e'.repeat(64) }));
+
+    expect(seen?.map((row) => row.hash)).toEqual(['e'.repeat(64)]);
+    connect.mockRestore();
   });
 
   it('stops retrying once unmounted', async () => {
