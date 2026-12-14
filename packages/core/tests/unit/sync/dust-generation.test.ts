@@ -1,8 +1,10 @@
 import {describe, expect, it} from 'vitest';
 import {
+  dustGenerationSources,
   secondsUntilFull,
   spendableDust,
   summarizeDustGeneration,
+  walletGeneratingNight,
   type DustCoinSnapshot,
   type RegisteredNightUtxo,
 } from '../../../src/sync/dust-generation.js';
@@ -246,6 +248,45 @@ describe('summarizeDustGeneration', () => {
     it('has nothing to say without capacity', () => {
       expect(summarize([], [], 0n).fillTime).toEqual(new Date(0));
     });
+  });
+});
+
+describe('dustGenerationSources', () => {
+  const CNIGHT = 100n * STAR;
+  const OWN = 37n * STAR;
+  const cap = (star: bigint) => star * params.nightDustRatio;
+
+  it('is null when all of the cap is the wallet\'s own', () => {
+    expect(dustGenerationSources(summarize([night(OWN)], [coin(OWN)]), OWN)).toBeNull();
+    expect(dustGenerationSources(summarize([], []), OWN)).toBeNull();
+  });
+
+  it('credits the whole cap to the outside when no NIGHT in the wallet is registered', () => {
+    expect(dustGenerationSources(summarize([], [coin(CNIGHT)]), OWN)).toEqual({
+      wallet: {cap: 0n, held: OWN, registered: 0n},
+      external: {cap: cap(CNIGHT), backing: CNIGHT},
+    });
+  });
+
+  it('splits the cap and the backing NIGHT when both generate', () => {
+    expect(dustGenerationSources(summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]), OWN)).toEqual({
+      wallet: {cap: cap(OWN), held: OWN, registered: OWN},
+      external: {cap: cap(CNIGHT), backing: CNIGHT},
+    });
+  });
+
+  it('has no wallet share when the wallet holds no NIGHT', () => {
+    expect(dustGenerationSources(summarize([], [coin(CNIGHT)]), 0n)?.wallet).toBeNull();
+  });
+});
+
+describe('walletGeneratingNight', () => {
+  it('is the generating NIGHT while it is the wallet\'s own', () => {
+    expect(walletGeneratingNight({designated: 3_000n * STAR, registeredNight: 4_424n * STAR})).toBe(3_000n * STAR);
+  });
+
+  it('stops at the registered NIGHT, past which the records are generated from elsewhere', () => {
+    expect(walletGeneratingNight({designated: 137n * STAR, registeredNight: 37n * STAR})).toBe(37n * STAR);
   });
 });
 

@@ -420,8 +420,7 @@ export function registerHandlers(): void {
     const { mnemonic, config, accountIndex } = context;
     const { rewardAddress } = await offscreen.cardanoAddresses({ mnemonic, config, accountIndex });
     const network = await getNetworkConfig();
-    const statuses = await new IndexerClient(network.indexerUrl).getDustGenerationStatus([rewardAddress]);
-    return { managedOnCardano: statuses.some((s) => s.registered && s.dustAddress === ownDust) };
+    return { managedOnCardano: await new IndexerClient(network.indexerUrl).stakeKeyGeneratesTo(rewardAddress, ownDust) };
   });
 
   onMessage('debugTimingsClear', async () => {
