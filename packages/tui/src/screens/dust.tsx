@@ -5,7 +5,14 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import TextInput from 'ink-text-input';
 import Spinner from 'ink-spinner';
-import { formatNight, decodeBech32mAddress, type NightUtxo } from '@shieldedtech/moth-wallet';
+import {
+  formatDustBalance,
+  formatNight,
+  decodeBech32mAddress,
+  type DustGeneration,
+  type NightUtxo,
+} from '@shieldedtech/moth-wallet';
+import { dustSourceRows } from '../utils/dust-sources.js';
 import { SectionHeader } from '../components/SectionHeader.js';
 import { HelpFooter, type HelpHint } from '../components/HelpFooter.js';
 
@@ -15,6 +22,11 @@ interface DustProps {
   dustAddress: string;
   synced: boolean;
   syncStatus: string;
+  /** The wallet's DUST generation summary and its whole unshielded NIGHT balance. */
+  generation: DustGeneration | null;
+  heldNight: bigint;
+  /** Whether this account's own Cardano stake key generates DUST to this wallet. */
+  loadManagedOnCardano: () => Promise<boolean>;
   loadUtxos: () => Promise<NightUtxo[]>;
   onRegister: (utxos: NightUtxo[], receiver?: string) => Promise<DustActionResult>;
   onDeregister: (utxos: NightUtxo[]) => Promise<DustActionResult>;
@@ -37,8 +49,30 @@ const ACTIONS: { id: Action; label: string; description: string }[] = [
   { id: 'deregister', label: 'Deregister', description: 'stop dust generation on NIGHT UTXOs' },
 ];
 
-export function Dust({ dustAddress, synced, syncStatus, loadUtxos, onRegister, onDeregister, onBack }: DustProps) {
+export function Dust({
+  dustAddress,
+  synced,
+  syncStatus,
+  generation,
+  heldNight,
+  loadManagedOnCardano,
+  loadUtxos,
+  onRegister,
+  onDeregister,
+  onBack,
+}: DustProps) {
   const [mode, setMode] = useState<Mode>({ kind: 'action' });
+  const [managedOnCardano, setManagedOnCardano] = useState(false);
+  const hasExternal = (generation?.externalLimit ?? 0n) > 0n;
+
+  useEffect(() => {
+    if (!hasExternal) return;
+    let live = true;
+    // On failure the outside source stays unnamed rather than claimed as Cardano.
+    loadManagedOnCardano().then((managed) => { if (live) setManagedOnCardano(managed); }).catch(() => {});
+    return () => { live = false; };
+  }, [hasExternal]);
+
   const [actionIndex, setActionIndex] = useState(0);
   const [cursor, setCursor] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -216,8 +250,23 @@ export function Dust({ dustAddress, synced, syncStatus, loadUtxos, onRegister, o
         </Box>
       );
     }
+    const sourceRows = dustSourceRows(generation, heldNight, managedOnCardano);
+    const labelWidth = Math.max(0, ...sourceRows.map((r) => r.label.length));
+    const amountWidth = Math.max(0, ...sourceRows.map((r) => r.amount.length));
     return (
       <Box flexDirection="column">
+        {generation && sourceRows.length > 0 && (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text>Total possible: <Text bold>{formatDustBalance(generation.limit)} DUST</Text></Text>
+            {sourceRows.map((row) => (
+              <Box key={row.label}>
+                <Text>  {row.label.padEnd(labelWidth)}  </Text>
+                <Text bold>{row.amount.padStart(amountWidth)}</Text>
+                <Text dimColor>  {row.status}</Text>
+              </Box>
+            ))}
+          </Box>
+        )}
         <Text bold>What would you like to do?</Text>
         <Box marginTop={1} flexDirection="column">
           {ACTIONS.map((a, i) => {

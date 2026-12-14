@@ -81,7 +81,12 @@ export type {DustFeePass} from './sync/dust-transacting.js';
 export {
   COIN_SELECTION_STRATEGIES, parseCoinSelectionStrategy, type CoinSelectionStrategy,
 } from './sync/coin-selection.js';
-export {secondsUntilFull} from './sync/dust-generation.js';
+export {
+  dustGenerationSources,
+  secondsUntilFull,
+  walletGeneratingNight,
+  type DustGenerationSources,
+} from './sync/dust-generation.js';
 export {
   summarizeTransaction, summarizeConnectorTransaction, decodeConnectorTransaction,
   type TransactionSummary, type TxTokenAmount,
