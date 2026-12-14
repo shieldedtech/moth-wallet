@@ -2305,5 +2305,41 @@
   },
   "cardano_registrationUnavailable": {
     "message": "No se pudo leer el registro de DUST."
+  },
+  "dust_sourceWallet": {
+    "message": "$1 in this wallet"
+  },
+  "dust_sourceCardano": {
+    "message": "cNIGHT on Cardano"
+  },
+  "dust_sourceOther": {
+    "message": "Other sources"
+  },
+  "dust_sourceWalletRegistered": {
+    "message": "$1 $2 registered"
+  },
+  "dust_sourceWalletNotRegistered": {
+    "message": "$1 $2 not registered"
+  },
+  "dust_sourceCardanoFrom": {
+    "message": "From $1 cNIGHT"
+  },
+  "dust_sourceOtherSub": {
+    "message": "cNIGHT on Cardano, or $1 in another wallet"
+  },
+  "dust_sourceManagedOnCardano": {
+    "message": "Managed on Cardano"
+  },
+  "dust_stopGeneratingWallet": {
+    "message": "Stop generating from $1 in this wallet"
+  },
+  "dust_deregisterExternalNote": {
+    "message": "$1 generated for you elsewhere is not affected."
+  },
+  "dust_noteRegisterToAdd": {
+    "message": "Register your $1 to add to the $2 generated for you elsewhere. $1 you receive afterwards joins in by itself."
+  },
+  "dust_noteExternalOnly": {
+    "message": "This $1 is generated for you from NIGHT held elsewhere. Paying fees uses some, then it refills."
   }
 }

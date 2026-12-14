@@ -5,6 +5,8 @@ import { DustDetail, looksLikeDustAddress } from '../components/screens/DustDeta
 import { makeBalances } from './balances-fixture';
 
 const OWN_DUST_ADDRESS = `mn_dust_preprod1${'w'.repeat(50)}`;
+const STAR = 10n ** 6n;
+const DUST = 10n ** 15n;
 
 function render(balances: WalletBalances): string {
   return renderToStaticMarkup(
@@ -51,19 +53,19 @@ describe('DustDetail', () => {
   });
 
   it('shows final amounts and the register CTA once synced', () => {
-    const balances = makeBalances({ dust: 5_000_000n, limit: 5_000_000n, night: 1_000_000n, dustSynced: true });
-    const html = render(balances);
+    const unregistered = render(makeBalances({ night: 1_000_000n, dustSynced: true }));
+    expect(unregistered).not.toContain('Syncing DUST');
+    expect(unregistered).toContain('Start generating tDUST');
 
-    expect(html).not.toContain('Syncing DUST');
-    expect(html).toContain('Fully generated');
-    expect(html).toContain('Start generating tDUST');
+    const full = makeBalances({ dust: 5_000_000n, limit: 5_000_000n, night: 1_000_000n, registered: true });
+    expect(render(full)).toContain('Fully generated');
   });
 
   // The fixed six-place core formatter made a whole holding read as
   // "120.000000" here while the activity feed trimmed it, so the same balance
   // read two different ways depending on the surface.
   it('names the backing NIGHT balance as a whole number', () => {
-    const balances = makeBalances({ dust: 5_000_000n, limit: 5_000_000n, night: 120n * 10n ** 6n });
+    const balances = makeBalances({ night: 120n * 10n ** 6n });
     const html = render(balances);
 
     expect(html).toContain('From your 120 tNIGHT');
@@ -142,6 +144,69 @@ describe('DustDetail', () => {
 
     const unregistered = makeBalances({ dust: 0n, limit: 0n, night: 1_000n * 10n ** 6n, dustSynced: true });
     expect(render(unregistered)).not.toContain('Stop generating tDUST');
+
+    // DUST generated from elsewhere is not this wallet's to stop.
+    const externalOnly = makeBalances({ dust: 500n * DUST, limit: 500n * DUST, night: 37n * STAR, generatingNight: 100n * STAR });
+    expect(render(externalOnly)).not.toContain('Stop generating');
+  });
+
+  // 500 tDUST from 100 cNIGHT on Cardano beside 37 unregistered tNIGHT read as
+  // "from your 100 tNIGHT generating now", "Registered — generating" and offered
+  // to stop generation it could not stop.
+  describe('when DUST is also generated from elsewhere', () => {
+    const externalOnly = () =>
+      render(makeBalances({ dust: 500n * DUST, limit: 500n * DUST, night: 37n * STAR, generatingNight: 100n * STAR }));
+    const both = () =>
+      render(
+        makeBalances({
+          dust: 600n * DUST,
+          limit: 685n * DUST,
+          night: 37n * STAR,
+          registered: true,
+          generatingNight: 137n * STAR,
+          externalLimit: 500n * DUST,
+        }),
+      );
+
+    it('gives each source its own row and status', () => {
+      const html = externalOnly();
+      expect(html).toContain('Other sources');
+      expect(html).toContain('cNIGHT on Cardano, or tNIGHT in another wallet');
+      expect(html).toContain('tNIGHT in this wallet');
+      expect(html).toContain('37 tNIGHT not registered');
+      expect(html).toContain('0 tDUST');
+    });
+
+    it('attributes none of the cap to NIGHT in the wallet', () => {
+      const html = externalOnly();
+      expect(html).not.toContain('From your');
+      expect(html).not.toContain('Registered — generating');
+    });
+
+    it('offers to register the NIGHT in the wallet to add to the total', () => {
+      const html = externalOnly();
+      expect(html).toContain('Register 37 tNIGHT');
+      expect(html).not.toContain('Start generating');
+      expect(html).toContain('to add to the tDUST generated for you elsewhere');
+    });
+
+    it('splits the cap when the wallet generates too', () => {
+      const html = both();
+      expect(html).toContain('37 tNIGHT registered');
+      expect(html).toContain('185 tDUST');
+      expect(html).toContain('500 tDUST');
+      expect(html).not.toContain('>Dust generation<');
+    });
+
+    it('says the stop action covers only NIGHT in the wallet', () => {
+      expect(both()).toContain('Stop generating from tNIGHT in this wallet');
+    });
+
+    it('omits the wallet row when the wallet holds no NIGHT', () => {
+      const html = render(makeBalances({ dust: 500n * DUST, limit: 500n * DUST, generatingNight: 100n * STAR }));
+      expect(html).not.toContain('tNIGHT in this wallet');
+      expect(html).toContain('generated for you from NIGHT held elsewhere');
+    });
   });
 
   // The detail screen is the one that contradicted itself: the gauge caption was

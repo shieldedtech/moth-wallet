@@ -21,6 +21,7 @@ import { waitPhrase } from '../../lib/ui/wait-phrase';
 import { dustFraction } from '../../lib/ui/sync-view';
 import type { DustNotYet, NightCoinRow } from '../../lib/messaging/protocol';
 import { isStaleUnregistered, oldestUnregisteredCoinAge } from '../../lib/ui/dust-register-timing';
+import { dustSources, walletGeneratingNight } from '../../lib/ui/dust-sources';
 
 /** Why registration is not possible yet, in the user's language. A null wait
  *  means no amount of waiting helps — the holding's ceiling is below the fee. */
@@ -47,7 +48,7 @@ import {
   nativeAssetLabelsForNetwork,
   type NativeAssetLabels,
 } from '../../lib/ui/token-labels';
-import { formatTokenBalance } from '../../lib/ui/format';
+import { formatDust, formatTokenBalance } from '../../lib/ui/format';
 import { toast } from 'sonner';
 import { NoteCard } from '../moth/note-card';
 import { StatusHero, StepChecklist, DetailCard, type StepState } from '../moth/status';
@@ -72,6 +73,7 @@ export function DustDetail({
   network,
   ownDustAddress,
   onBack,
+  onOpenCardano,
 }: {
   balances: WalletBalances | null;
   txStage: TxStage | null;
@@ -82,6 +84,8 @@ export function DustDetail({
   /** This wallet's own DUST address — the default generation receiver. */
   ownDustAddress: string;
   onBack: () => void;
+  /** Opens the Cardano screen, where this account's cNIGHT registration is managed. */
+  onOpenCardano?: () => void;
 }) {
   const [step, setStep] = useState<Step>('idle');
   const [mode, setMode] = useState<Mode>('register');
@@ -104,6 +108,7 @@ export function DustDetail({
   // demand, so the warning is available the moment the register button is
   // pressed even if the breakdown was never opened.
   const [coinRows, setCoinRows] = useState<NightCoinRow[] | null>(null);
+  const [managedOnCardano, setManagedOnCardano] = useState(false);
   const dustSynced = useSyncRegressionGrace(
     balances?.syncProgress.dustSynced ?? false,
     balances !== null,
@@ -124,6 +129,22 @@ export function DustDetail({
       live = false;
     };
   }, [dustSynced]);
+
+  const hasExternal = (balances?.dustGeneration?.externalLimit ?? 0n) > 0n;
+  useEffect(() => {
+    if (!dustSynced || !hasExternal) return;
+    let live = true;
+    void sendMessage('dustCardanoSource', undefined)
+      .then((r) => {
+        if (live) setManagedOnCardano(r.managedOnCardano);
+      })
+      .catch(() => {
+        /* the outside source stays unnamed rather than claimed as Cardano */
+      });
+    return () => {
+      live = false;
+    };
+  }, [dustSynced, hasExternal]);
 
   if (!balances) {
     return (
@@ -224,8 +245,9 @@ export function DustDetail({
   const night = balances.unshielded[NIGHT_TOKEN_ID] ?? 0n;
   const registered = balances.dustGeneration?.registered === true;
   const registeredNight = balances.dustGeneration?.registeredNight ?? 0n;
-  // NIGHT whose generation records exist now — the true backing of the cap.
-  const generating = balances.dustGeneration?.designated ?? 0n;
+  // The wallet's own NIGHT whose generation records exist now.
+  const generating = balances.dustGeneration ? walletGeneratingNight(balances.dustGeneration) : 0n;
+  const sources = dustSources(balances);
   const unregistered = night > registeredNight ? night - registeredNight : 0n;
   const notGenerating = night > generating ? night - generating : 0n;
   // Registration state is provisional mid-sync too, so hold the CTA until done.
@@ -243,7 +265,7 @@ export function DustDetail({
       cta={
         canRegister ? (
           <Button size="lg" onClick={openRegister}>
-            {registered
+            {registered || sources
               ? t('dust_registerAmount', [formatTokenBalance(unregistered, 6), labels.night])
               : t('dust_startGenerating', [labels.dust])}
           </Button>
@@ -291,19 +313,64 @@ export function DustDetail({
               // The cap comes from the NIGHT generating right now — attributing
               // it to the whole balance would misstate what generates. With the
               // records unavailable there is no figure for either: `generating`
-              // is 0 too, so the caption would read "from your 0 NIGHT".
-              sub: view.capacityUnknown
+              // is 0 too, so the caption would read "from your 0 NIGHT". With
+              // more than one source, the source rows below carry the NIGHT.
+              sub: view.capacityUnknown || sources
                 ? undefined
                 : registered
                   ? t('dust_fromYourNightGenerating', [formatTokenBalance(generating, 6), labels.night])
                   : t('dust_fromYourNight', [formatTokenBalance(night, 6), labels.night]),
               value: view.capacityUnknown ? '—' : t('dust_amountLabel', [view.max, labels.dust]),
             },
+            ...(sources
+              ? [
+                  {
+                    label: managedOnCardano ? t('dust_sourceCardano') : t('dust_sourceOther'),
+                    sub: managedOnCardano ? (
+                      <>
+                        {t('dust_sourceCardanoFrom', [formatTokenBalance(sources.external.backing, 6)])}
+                        {onOpenCardano && (
+                          <button
+                            type="button"
+                            onClick={onOpenCardano}
+                            className="block bg-transparent p-0 text-left text-link underline"
+                          >
+                            {t('dust_sourceManagedOnCardano')}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      t('dust_sourceOtherSub', [labels.night])
+                    ),
+                    value: t('dust_amountLabel', [formatDust(sources.external.cap), labels.dust]),
+                  },
+                  ...(sources.wallet
+                    ? [
+                        {
+                          label: t('dust_sourceWallet', [labels.night]),
+                          sub: registered
+                            ? t('dust_sourceWalletRegistered', [formatTokenBalance(sources.wallet.registered, 6), labels.night])
+                            : t('dust_sourceWalletNotRegistered', [formatTokenBalance(sources.wallet.held, 6), labels.night]),
+                          value: t('dust_amountLabel', [formatDust(sources.wallet.cap), labels.dust]),
+                        },
+                      ]
+                    : []),
+                ]
+              : []),
             { label: t('dust_generationRate'), sub: t('dust_setByNetwork'), value: t('dust_variable') },
-            {
-              label: t('dust_generationRow'),
-              value: registered ? <span className="text-success">{t('dust_registeredGenerating')}</span> : t('dust_notRegistered'),
-            },
+            // Each source row carries its own status when there is more than one.
+            ...(sources
+              ? []
+              : [
+                  {
+                    label: t('dust_generationRow'),
+                    value: registered ? (
+                      <span className="text-success">{t('dust_registeredGenerating')}</span>
+                    ) : (
+                      t('dust_notRegistered')
+                    ),
+                  },
+                ]),
           ]}
         />
         <NightCoinBreakdown labels={labels} />
@@ -318,6 +385,14 @@ export function DustDetail({
         ) : registered ? (
           <NoteCard icon={Moon}>
             {t('dust_noteRegisteredHold', [labels.night, labels.dust])}
+          </NoteCard>
+        ) : sources && night > 0n ? (
+          <NoteCard icon={Moon}>
+            {t('dust_noteRegisterToAdd', [labels.night, labels.dust])}
+          </NoteCard>
+        ) : sources ? (
+          <NoteCard icon={Moon}>
+            {t('dust_noteExternalOnly', [labels.dust])}
           </NoteCard>
         ) : night > 0n ? (
           <NoteCard icon={Moon}>
@@ -343,7 +418,7 @@ export function DustDetail({
         )}
         {registered && balances.syncProgress.dustSynced && (
           <Button variant="ghost" className="self-center text-destructive" onClick={() => setConfirm('deregister')}>
-            {t('dust_stopGenerating', [labels.dust])}
+            {sources ? t('dust_stopGeneratingWallet', [labels.night]) : t('dust_stopGenerating', [labels.dust])}
           </Button>
         )}
         {view.syncing && (
@@ -420,7 +495,8 @@ export function DustDetail({
           </>
         }
       >
-        {t('dust_deregisterBody', [labels.night, labels.dust])}
+        <p className="m-0">{t('dust_deregisterBody', [labels.night, labels.dust])}</p>
+        {sources && <p className="m-0 mt-2.5">{t('dust_deregisterExternalNote', [labels.dust])}</p>}
       </DialogShell>
     </PanelScreen>
   );

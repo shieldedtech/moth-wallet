@@ -129,6 +129,20 @@ export const dust = {
   // how a user leaves, thinking it hung.
   dust_rebuildNote:
     "Some registered $1 still isn't generating $2. Rebuilding rescans your records from the chain — it spends nothing, but can take up to an hour. Leave the wallet open.",
+  // DUST can be generated to this wallet by NIGHT it does not hold: cNIGHT
+  // registered on Cardano, or another wallet naming it as receiver.
+  dust_sourceWallet: '$1 in this wallet',
+  dust_sourceCardano: 'cNIGHT on Cardano',
+  dust_sourceOther: 'Other sources',
+  dust_sourceWalletRegistered: '$1 $2 registered',
+  dust_sourceWalletNotRegistered: '$1 $2 not registered',
+  dust_sourceCardanoFrom: 'From $1 cNIGHT',
+  dust_sourceOtherSub: 'cNIGHT on Cardano, or $1 in another wallet',
+  dust_sourceManagedOnCardano: 'Managed on Cardano',
+  dust_stopGeneratingWallet: 'Stop generating from $1 in this wallet',
+  dust_deregisterExternalNote: '$1 generated for you elsewhere is not affected.',
+  dust_noteRegisterToAdd: 'Register your $1 to add to the $2 generated for you elsewhere. $1 you receive afterwards joins in by itself.',
+  dust_noteExternalOnly: 'This $1 is generated for you from NIGHT held elsewhere. Paying fees uses some, then it refills.',
   dust_addressRow: '$1 address',
   dust_addressCopied: 'Address copied',
   dust_addressCopy: 'Copy',

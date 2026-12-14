@@ -410,6 +410,20 @@ export function registerHandlers(): void {
     return offscreen.nightCoins({ seedHex: session.seedHex, walletName: session.walletName, network });
   });
 
+  // DUST generated to this wallet from outside may come from cNIGHT on Cardano or
+  // from another Midnight wallet. Only a registration by this account's own stake
+  // key is one the Cardano screen can manage.
+  onMessage('dustCardanoSource', async () => {
+    const context = await requireCardano(false).catch(() => null);
+    const ownDust = context?.session.addresses?.dust?.bech32m?.[context.session.network] ?? '';
+    if (!context || !ownDust) return { managedOnCardano: false };
+    const { mnemonic, config, accountIndex } = context;
+    const { rewardAddress } = await offscreen.cardanoAddresses({ mnemonic, config, accountIndex });
+    const network = await getNetworkConfig();
+    const statuses = await new IndexerClient(network.indexerUrl).getDustGenerationStatus([rewardAddress]);
+    return { managedOnCardano: statuses.some((s) => s.registered && s.dustAddress === ownDust) };
+  });
+
   onMessage('debugTimingsClear', async () => {
     await clearTimings();
     await clearStats();
