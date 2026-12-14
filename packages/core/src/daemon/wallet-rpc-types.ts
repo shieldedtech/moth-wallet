@@ -208,6 +208,8 @@ export type DaemonInsertVerifierKeysBatchParams = {
   readonly projectDir?: string;
   readonly skipExisting?: boolean;
   readonly timeoutSec?: number;
+  /** How long the caller will wait for the result. Keys that could not finish in it are not started. */
+  readonly budgetSec?: number;
   readonly summary?: string;
   readonly details?: readonly string[];
 };
