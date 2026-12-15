@@ -19,6 +19,8 @@ function sampleBalances(): WalletBalances {
       numUtxos: 2,
       registered: true,
       registeredNight: 42n,
+      walletLimit: 3_000_000_000n,
+      externalLimit: 2_000_000_000n,
       newestRegisteredAt: new Date('2026-07-05T09:30:00.000Z'),
     },
     syncProgress: {

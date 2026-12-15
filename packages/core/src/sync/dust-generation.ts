@@ -12,7 +12,15 @@ export interface DustGeneration {
   limit: bigint;
   fillTime: Date;
   numUtxos: number;
+  /** True when NIGHT held by this wallet is registered. DUST generated to the
+   *  wallet from elsewhere does not count: nothing here can deregister it. */
   registered: boolean;
+  /** Share of `limit` backed by this wallet's registered NIGHT. */
+  walletLimit: bigint;
+  /** Share of `limit` generated to this wallet's DUST address by NIGHT it does
+   *  not hold: cNIGHT registered on Cardano, or another wallet naming it as
+   *  receiver. Always `limit - walletLimit`. */
+  externalLimit: bigint;
   /** NIGHT (raw STAR) actually registered for generation — the sum of the
    *  registered UTXOs. Balance beyond this contributes no DUST capacity until
    *  it, too, is registered. */
@@ -36,6 +44,9 @@ export interface DustCoinSnapshot {
   maxCap: bigint;
   /** Set once the backing NIGHT UTXO was spent: the coin only decays from then on. */
   dtime: Date | null;
+  /** DUST the coin holds now. At `maxCap` the coin generates nothing more.
+   *  Omitted when unknown, which reads as still filling. */
+  generatedNow?: bigint;
 }
 
 export interface DustGenerationParams {
@@ -94,8 +105,8 @@ export function secondsUntilFull(coin: {maxCap: bigint; generatedNow: bigint; ra
  * Summarise DUST generation from the registered NIGHT UTXOs and the DUST coins
  * the local dust view knows of.
  *
- * The cap is what registered NIGHT backs. The dust sub-wallet's coins are not a
- * stable source for it: a spent coin leaves `availableCoins` the moment a
+ * The cap is what registered NIGHT backs, in this wallet or outside it. The dust
+ * sub-wallet's coins are not a stable source for the wallet's own share: a spent coin leaves `availableCoins` the moment a
  * transaction is submitted, a coin whose backing NIGHT was spent keeps its full
  * `maxCap` while it decays, and the dust and unshielded sub-wallets apply the
  * same transaction at different moments. Callers pass the NIGHT UTXOs booked as
@@ -128,14 +139,26 @@ export function summarizeDustGeneration({
   // larger reading — never a double count, and never zero while one of them
   // still knows the backing NIGHT.
   const limit = nightCap > recordedCap ? nightCap : recordedCap;
+  // Generating coins beyond what the wallet's own NIGHT can back are generated
+  // to it from outside. Until the records of a new registration arrive this
+  // understates the outside share by that registration's cap.
+  const externalLimit = limit - nightCap;
   const ratio = params.nightDustRatio;
   const backing = ratio > 0n ? limit / ratio : 0n;
 
   // Time for the meter to read full, taken from the meter itself: every
   // registered STAR generates at the same rate, so what is left to wait is the
   // fraction of the climb still ahead.
+  //
+  // A coin already at its cap generates nothing, so only the rest of the
+  // capacity is climbing. Counting it too told a wallet with one full coin and
+  // one new one to wait a fraction of the time the new coin needs.
   const remaining = limit > balance ? limit - balance : 0n;
-  const secondsLeft = limit > 0n ? (remaining * params.timeToCapSeconds + limit - 1n) / limit : null;
+  const fullCap = sum(
+    generating.filter((c) => c.generatedNow !== undefined && c.generatedNow >= c.maxCap).map((c) => c.maxCap),
+  );
+  const filling = limit > fullCap ? limit - fullCap : limit;
+  const secondsLeft = limit > 0n ? (remaining * params.timeToCapSeconds + filling - 1n) / filling : null;
 
   return {
     balance,
@@ -144,7 +167,9 @@ export function summarizeDustGeneration({
     limit,
     fillTime: secondsLeft === null ? new Date(0) : new Date(now.getTime() + Number(secondsLeft) * 1000),
     numUtxos: generating.length,
-    registered: registeredNight.length > 0 || generating.length > 0,
+    registered: registeredNight.length > 0,
+    walletLimit: nightCap,
+    externalLimit,
     registeredNight: registeredNightValue,
     newestRegisteredAt: latest(registeredNight.map((u) => u.ctime)),
   };

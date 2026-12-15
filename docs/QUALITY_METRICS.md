@@ -3,8 +3,13 @@
 The repository keeps the raw reports in GitHub Actions artifacts and publishes
 the two public-facing metrics separately:
 
-- **Coverage:** the `Coverage (advisory)` job uploads `coverage/lcov.info` to
-  Codecov. Private repositories authenticate with the repository secret
+- **Coverage:** the `Coverage` job in `ci.yml` measures every pull request and
+  push to `main` with `yarn test:coverage:pr` and fails below the floors in
+  `vitest.config.ts`. That run leaves out seven slow files, listed in
+  `scripts/test-coverage-pr.mjs`; `nightly-coverage.yml` runs the full suite
+  (`yarn test:coverage`) against its own floors. Both upload
+  `coverage/lcov.info` to Codecov, under the flags `unittests` and
+  `unittests-full`. Private repositories authenticate with the repository secret
   `CODECOV_TOKEN`; public repositories use Codecov's tokenless GitHub Actions
   path. Codecov supplies the percentage badge and historical coverage view.
 - **OpenSSF Scorecard:** `scorecard.yml` publishes the signed SARIF result to
@@ -23,6 +28,8 @@ the two public-facing metrics separately:
    the Scorecard viewer URL in the README.
 
 The Scorecard workflow uses GitHub's OIDC token for result publication. No
-long-lived cloud or signing secret is stored in the repository. Coverage remains
-advisory until a measured baseline is accepted and thresholds are deliberately
-introduced.
+long-lived cloud or signing secret is stored in the repository.
+
+The coverage floors apply to whole-suite runs. A run filtered to some files
+(`yarn test:coverage:pr <path>`) fails them, since it measures only part of
+the code.

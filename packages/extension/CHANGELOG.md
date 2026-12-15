@@ -1,5 +1,37 @@
 # @shieldedtech/moth-extension
 
+## 0.16.2
+
+### Patch Changes
+
+- e4ae59e: Run one sync engine per wallet when the network's endpoints change.
+
+  Changing a network's node, indexer or proof server while a dApp was asking for
+  balances could leave the engine for the old endpoints running beside the new
+  one. Both engines published into the same panel, so the balance and DUST meter
+  switched between two chains every few seconds, and both wrote the same sync
+  cache.
+
+  Engine starts and stops now run one at a time, a stop always reaches an engine
+  that is still starting, and only an engine that is still the active one can
+  publish balances. A dApp request keeps using the running engine; only the
+  wallet's own restart after a settings save moves it to new endpoints.
+- Updated dependencies [2bd9970]
+- Updated dependencies [b85205b]
+- Updated dependencies [900a106]
+  - @shieldedtech/moth-wallet@0.16.2
+  - @shieldedtech/moth-browser@0.16.2
+
+## 0.16.1
+
+### Patch Changes
+
+- 456580d: Record proof-pool diagnostics in the timings log. The log showed only stage changes, so a proof that hung after "tx: proving" left nothing to go on without opening the offscreen console. Each proof job's start, every key and parameter lookup with how long it took, its finish, and a timeout naming what it was waiting on now appear in the debug page under a new `proof` source. A crashed proof worker is logged against its job, and a dApp call's key appears by circuit only, never with its contract address. The core `TimingSource` type gains `'proof'`.
+- Updated dependencies [456580d]
+- Updated dependencies [045f39d]
+  - @shieldedtech/moth-wallet@0.16.1
+  - @shieldedtech/moth-browser@0.16.1
+
 ## 0.16.0
 
 ### Patch Changes

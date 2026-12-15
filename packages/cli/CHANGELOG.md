@@ -1,5 +1,33 @@
 # @shieldedtech/moth-cli
 
+## 0.16.2
+
+### Patch Changes
+
+- 2bd9970: Contract transactions sent back to back no longer fail with "could not balance dust". Each one holds the wallet's DUST until the dust view has synced it, so a verifier-key batch inserted one or two keys and stopped, and a deploy started right after a batch failed the same way. Balancing a contract transaction now waits for the wallet's DUST to change, and balances again as soon as it does, for up to two minutes. If the DUST has not come back by then, it fails with an error that says so, and nothing is submitted. A real shortfall, with nothing in flight, still fails at once.
+
+  `insert-vks-batch` reports each key and carries on past one that failed before its transaction was submitted. It stops after three such failures in a row. It also stops when a key's transaction was submitted but its outcome is unknown, because the next key would sign with the same authority counter: once it settles, rerun with `--skip-existing`. The batch's timeout (`--timeout`, two minutes by default) now applies to each key: it bounds the DUST wait, the submission and the wait for the indexer. A key that runs out of time before submitting is never submitted, and its DUST is released. `moth daemon maintenance insert-vks-batch` tells the daemon how long it will wait, and the daemon starts no key that could not finish in that time. `moth daemon maintenance insert-vks-batch` exits with status 2 when a key failed, as the in-process command does, and the daemon logs each failed key's error.
+- 6811384: Read the indexer and the proof server on Node 26. midnight-js fetches through `cross-fetch`, whose node-fetch 2
+  cannot read any response body on Node 26, so every contract deploy, call and maintenance failed with "Invalid
+  response body … Premature close" or "Proof Server response could not be read", which read like a flaky server. The
+  CLI now gives midnight-js's indexer client Node's built-in fetch, and its proof provider undici's fetch with no
+  timeouts, since a proof server sends nothing until a proof is done. This holds in every copy of midnight-js the CLI
+  loads, a contract project's own included. If the error still appears on Node 26, it now says why and suggests Node 24.
+- Updated dependencies [2bd9970]
+- Updated dependencies [b85205b]
+- Updated dependencies [900a106]
+  - @shieldedtech/moth-wallet@0.16.2
+  - @shieldedtech/moth-tui@0.16.2
+
+## 0.16.1
+
+### Patch Changes
+
+- Updated dependencies [456580d]
+- Updated dependencies [045f39d]
+  - @shieldedtech/moth-wallet@0.16.1
+  - @shieldedtech/moth-tui@0.16.1
+
 ## 0.16.0
 
 ### Minor Changes

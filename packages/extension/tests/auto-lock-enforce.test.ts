@@ -40,7 +40,12 @@ vi.mock('../lib/background/auto-lock', async (importOriginal) => {
 });
 
 import { enforceAutoLock } from '../lib/background/handlers';
-import { getPendingApproval, rejectPendingApprovals, requestApproval, resolveApproval } from '../lib/background/approvals';
+import {
+  getPendingApproval,
+  rejectPendingApprovals,
+  requestApproval,
+  resolveApproval,
+} from '../lib/background/approvals';
 import { getLastActivity, getLastUserActivity, recordActivity } from '../lib/background/auto-lock';
 import { getSession, saveSession, type Session } from '../lib/background/session';
 import { updateSettings } from '../lib/background/settings';
@@ -71,9 +76,13 @@ async function openApproval(): Promise<{ decision: Promise<boolean>; id: string 
 describe('enforceAutoLock', () => {
   beforeEach(async () => {
     fakeBrowser.reset();
+    // Reject before resetting the op count. Rejecting a prompt an earlier test
+    // left open runs its resolver, which takes its op back; reset first and
+    // that op survives into this test, so the tick sees work in flight and
+    // never locks.
+    rejectPendingApprovals();
     ops = 0;
     duringUserActivityRead.mockReset();
-    rejectPendingApprovals();
     await updateSettings({ autoLockMinutes: 1 });
     await saveSession(SESSION);
   });
@@ -97,9 +106,13 @@ describe('enforceAutoLock', () => {
   it('gives a newly shown approval a full window, as dApp activity', async () => {
     const before = await getLastUserActivity();
     ops++;
-    void requestApproval('connect', 'https://dapp.example', {});
+    const decision = requestApproval('connect', 'https://dapp.example', {});
     await vi.waitFor(async () => expect(await getLastActivity()).not.toBeNull());
     expect(Date.now() - (await getLastActivity())!).toBeLessThan(5_000);
     expect(await getLastUserActivity()).toBe(before);
+
+    // Settle the prompt this test opened, so it ends with nothing in flight.
+    rejectPendingApprovals();
+    await expect(decision).resolves.toBe(false);
   });
 });

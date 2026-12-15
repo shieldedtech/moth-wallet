@@ -85,8 +85,12 @@ describe('summarizeDustGeneration', () => {
     const g = summarize([], [coin(v)]);
 
     expect(g.limit).toBe(v * params.nightDustRatio);
-    expect(g.registered).toBe(true);
     expect(g.registeredNight).toBe(0n);
+    // Known transient: until the unshielded sub-wallet catches up, the wallet's
+    // own capacity reads as generated from elsewhere.
+    expect(g.registered).toBe(false);
+    expect(g.externalLimit).toBe(v * params.nightDustRatio);
+    expect(g.walletLimit).toBe(0n);
   });
 
   it('reports nothing to generate from once all NIGHT is spent', () => {
@@ -109,6 +113,82 @@ describe('summarizeDustGeneration', () => {
     expect(g.registeredNight).toBe(3_000n * STAR);
     expect(g.limit).toBe(3_000n * STAR * params.nightDustRatio);
     expect(g.newestRegisteredAt).toEqual(NOW);
+  });
+
+  // DUST can be generated to a wallet by NIGHT it does not hold: cNIGHT
+  // registered on Cardano, or another wallet naming it as receiver.
+  describe('sources', () => {
+    const cap = (star: bigint) => star * params.nightDustRatio;
+    const CNIGHT = 100n * STAR;
+    const OWN = 37n * STAR;
+
+    // 500 DUST from 100 cNIGHT beside 37 unregistered NIGHT read as "from your
+    // 100 NIGHT, registered", with a stop action that had nothing to stop.
+    it('credits nothing to the wallet when only outside NIGHT generates', () => {
+      const g = summarize([], [coin(CNIGHT)], cap(CNIGHT));
+
+      expect(g.limit).toBe(cap(CNIGHT));
+      expect(g.externalLimit).toBe(cap(CNIGHT));
+      expect(g.walletLimit).toBe(0n);
+      expect(g.registered).toBe(false);
+      expect(g.registeredNight).toBe(0n);
+    });
+
+    it('credits everything to the wallet when only its own NIGHT generates', () => {
+      const g = summarize([night(OWN)], [coin(OWN)]);
+
+      expect(g.limit).toBe(cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(0n);
+      expect(g.registered).toBe(true);
+    });
+
+    it('splits the cap when both generate', () => {
+      const g = summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]);
+
+      expect(g.limit).toBe(cap(CNIGHT) + cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(cap(CNIGHT));
+      expect(g.registered).toBe(true);
+    });
+
+    it('credits a fresh registration to the wallet before its records arrive', () => {
+      const g = summarize([night(OWN)], []);
+
+      expect(g.limit).toBe(cap(OWN));
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(0n);
+      expect(g.registered).toBe(true);
+      expect(g.designated).toBe(0n);
+    });
+
+    // The subtraction cannot tell whose records are missing, so the outside
+    // share is short by the new registration's cap until they arrive.
+    it('understates the outside share while a fresh registration settles beside it', () => {
+      const g = summarize([night(OWN)], [coin(CNIGHT)]);
+
+      expect(g.walletLimit).toBe(cap(OWN));
+      expect(g.externalLimit).toBe(cap(CNIGHT) - cap(OWN));
+      expect(g.limit).toBe(cap(CNIGHT));
+    });
+
+    it('does not count a decaying coin as an outside source', () => {
+      const g = summarize([], [coin(CNIGHT, NOW)], cap(CNIGHT));
+
+      expect(g.externalLimit).toBe(0n);
+      expect(g.limit).toBe(0n);
+    });
+
+    it('always splits the cap exactly', () => {
+      for (const g of [
+        summarize([], [coin(CNIGHT)]),
+        summarize([night(OWN)], [coin(CNIGHT)]),
+        summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]),
+        summarize([night(CNIGHT)], [coin(OWN)]),
+      ]) {
+        expect(g.walletLimit + g.externalLimit).toBe(g.limit);
+      }
+    });
   });
 
   describe('fill time', () => {
@@ -136,6 +216,36 @@ describe('summarizeDustGeneration', () => {
       const g = summarize([night(v), night(v)], [coin(v), coin(v)], 2n * cap - cap / 100n);
 
       expect(daysUntil(g.fillTime)).toBe(0);
+    });
+
+    // 500 DUST of capacity already full beside a new 185 holding 80: the 105
+    // left climbs at the new coin's rate alone, about four days, not the 26
+    // hours the whole 685 would take.
+    it('does not count on a coin that is already full', () => {
+      const full = 100n * STAR;
+      const fresh = 37n * STAR;
+      const freshCap = fresh * params.nightDustRatio;
+      const held = (freshCap * 80n) / 185n;
+      const coins = [
+        {...coin(full), generatedNow: full * params.nightDustRatio},
+        {...coin(fresh), generatedNow: held},
+      ];
+      const g = summarize([night(fresh)], coins, full * params.nightDustRatio + held);
+
+      expect(daysUntil(g.fillTime)).toBe(4);
+    });
+
+    it('is unchanged while every coin is still filling', () => {
+      const v = 1_000n * STAR;
+      const cap = v * params.nightDustRatio;
+      const coins = [
+        {...coin(v), generatedNow: cap / 2n},
+        {...coin(v), generatedNow: cap / 4n},
+      ];
+      const known = summarize([night(v), night(v)], coins, (cap * 3n) / 4n);
+      const unknown = summarize([night(v), night(v)], [coin(v), coin(v)], (cap * 3n) / 4n);
+
+      expect(known.fillTime).toEqual(unknown.fillTime);
     });
 
     it('is now once the meter reads full', () => {

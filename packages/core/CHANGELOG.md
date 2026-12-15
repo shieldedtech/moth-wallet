@@ -1,5 +1,24 @@
 # @shieldedtech/moth-wallet
 
+## 0.16.2
+
+### Patch Changes
+
+- 2bd9970: Contract transactions sent back to back no longer fail with "could not balance dust". Each one holds the wallet's DUST until the dust view has synced it, so a verifier-key batch inserted one or two keys and stopped, and a deploy started right after a batch failed the same way. Balancing a contract transaction now waits for the wallet's DUST to change, and balances again as soon as it does, for up to two minutes. If the DUST has not come back by then, it fails with an error that says so, and nothing is submitted. A real shortfall, with nothing in flight, still fails at once.
+
+  `insert-vks-batch` reports each key and carries on past one that failed before its transaction was submitted. It stops after three such failures in a row. It also stops when a key's transaction was submitted but its outcome is unknown, because the next key would sign with the same authority counter: once it settles, rerun with `--skip-existing`. The batch's timeout (`--timeout`, two minutes by default) now applies to each key: it bounds the DUST wait, the submission and the wait for the indexer. A key that runs out of time before submitting is never submitted, and its DUST is released. `moth daemon maintenance insert-vks-batch` tells the daemon how long it will wait, and the daemon starts no key that could not finish in that time. `moth daemon maintenance insert-vks-batch` exits with status 2 when a key failed, as the in-process command does, and the daemon logs each failed key's error.
+- b85205b: When a daemon request fails, the daemon's log now records the error's original stack as well as its message. A deploy that fails after retries wraps the SDK's error, and the cause, such as node-fetch's "Premature close", was only in that stack, which never reached the client or the log.
+- 900a106: Deploying a ledger-9 contract from a project that has no midnight-js of its own no longer fails with "expected instance of ContractMaintenanceAuthority". Moth already handled the two copies of the runtime this mixes for ledger-8 contracts (onchain-runtime-v3), and now also handles ledger 9 (onchain-runtime-v4), including a runtime installed under the project's compact-runtime.
+
+  When midnight-js is added to a contract project after the daemon or the TUI has already run a contract operation from it, the next operation now says to restart the daemon or the TUI, instead of failing with "Cannot find module '@midnight-ntwrk/midnight-js/contracts'". Node keeps treating a package it once looked for as missing until the process restarts.
+
+## 0.16.1
+
+### Patch Changes
+
+- 456580d: Record proof-pool diagnostics in the timings log. The log showed only stage changes, so a proof that hung after "tx: proving" left nothing to go on without opening the offscreen console. Each proof job's start, every key and parameter lookup with how long it took, its finish, and a timeout naming what it was waiting on now appear in the debug page under a new `proof` source. A crashed proof worker is logged against its job, and a dApp call's key appears by circuit only, never with its contract address. The core `TimingSource` type gains `'proof'`.
+- 045f39d: Update `ws` to 8.23.0. 8.21.0 answered every ping with a pong without limit, so a hostile indexer endpoint could exhaust the wallet's memory.
+
 ## 0.16.0
 
 ### Minor Changes
