@@ -1,5 +1,13 @@
 # @shieldedtech/moth-browser
 
+## 0.17.0
+
+### Patch Changes
+
+- Updated dependencies [536e7e6]
+- Updated dependencies [dd24760]
+  - @shieldedtech/moth-wallet@0.17.0
+
 ## 0.16.2
 
 ### Patch Changes
