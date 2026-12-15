@@ -1,5 +1,19 @@
 # @shieldedtech/moth-extension
 
+## 0.17.0
+
+### Patch Changes
+
+- d304233: Auto-lock no longer waits for the activity feed to load. Reading the feed
+  counted as a transaction in progress, and the auto-lock waits for those, so
+  a read stuck on an unreachable node kept the wallet unlocked past its
+  auto-lock time. The read still keeps the wallet's background document open
+  until it finishes.
+- Updated dependencies [536e7e6]
+- Updated dependencies [dd24760]
+  - @shieldedtech/moth-wallet@0.17.0
+  - @shieldedtech/moth-browser@0.17.0
+
 ## 0.16.2
 
 ### Patch Changes
