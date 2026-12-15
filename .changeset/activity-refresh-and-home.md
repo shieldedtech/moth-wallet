@@ -14,3 +14,8 @@ now shows "proving" while its proof is made.
 
 A fee estimate no longer leaves a failed row in the feed: a rejection is shown only
 for a transaction the wallet actually submitted.
+
+A DUST registration or deregistration the node refuses now shows as failed too, and a
+batch send reads as a send of its transfers while it is pending or after it fails.
+Core gains `buildDustRegistration` and `buildDustDeregistration`, which build and prove
+without submitting.

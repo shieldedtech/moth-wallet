@@ -10,6 +10,12 @@ const core = vi.hoisted(() => {
     entries,
     /** Set to hold every store write open, as a stalled IndexedDB would. */
     stalledPut: undefined as Promise<void> | undefined,
+    buildDustRegistration: vi.fn(),
+    buildDustDeregistration: vi.fn(),
+    /** Core's preflight refusal: the registration cannot pay its own fee yet. */
+    NotYet: class extends Error {
+      estimate = { fee: 5n, available: 1n, secondsUntilAffordable: 60 };
+    },
     deriveActivity: vi.fn(),
     startWalletSync: vi.fn(),
     buildTransferTransaction: vi.fn(),
@@ -44,6 +50,8 @@ vi.mock('@shieldedtech/moth-browser', () => ({
   summarizeConnectorTransaction: core.summarizeConnectorTransaction,
   buildSwapIntent: vi.fn(),
   designateForDust: vi.fn(),
+  buildDustRegistration: core.buildDustRegistration,
+  buildDustDeregistration: core.buildDustDeregistration,
   dedesignateFromDust: vi.fn(),
   submitFinalizedTransaction: core.submitFinalizedTransaction,
   transactionHashOf: (tx: { transactionHash(): string }) => tx.transactionHash(),
@@ -54,7 +62,7 @@ vi.mock('@shieldedtech/moth-browser', () => ({
   clearEmptyRefCache: vi.fn(),
   warmEmptyRefCache: vi.fn(),
   preseedReferenceStatus: vi.fn(),
-  DustRegistrationNotYetError: class extends Error {},
+  DustRegistrationNotYetError: core.NotYet,
   signMessage: vi.fn(),
   deriveAppSecret: vi.fn(),
   deriveActivity: core.deriveActivity,
@@ -179,6 +187,89 @@ describe('wallet-host submission records', () => {
     });
   });
 
+  describe('DUST registration and deregistration', () => {
+    const refused = { hash: HASH, lifecycle: { status: 'rejected' } };
+
+    /** What the feed read hands to derivation: the history entries the filter let through. */
+    async function feedEntries(): Promise<unknown> {
+      core.deriveActivity.mockReturnValue([]);
+      await host.activityGet(SEED, WALLET, NETWORK);
+      return core.deriveActivity.mock.calls.at(-1)![0];
+    }
+
+    it('has the registration recorded before it is sent', async () => {
+      core.buildDustRegistration.mockResolvedValue(finalizedTx());
+      let atSubmit: SubmittedTx[] = [];
+      core.submitFinalizedTransaction.mockImplementation(async () => {
+        atSubmit = await recorded();
+        return HASH;
+      });
+
+      await expect(host.registerDust(SEED, WALLET, NETWORK)).resolves.toEqual({ txHash: HASH });
+
+      expect(atSubmit).toEqual([expect.objectContaining({ hash: HASH, transactionHash: HASH, kind: 'dust' })]);
+    });
+
+    it('keeps a registration the node refused in the feed', async () => {
+      core.buildDustRegistration.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('1010: Invalid Transaction'));
+      core.history.mockResolvedValue([refused]);
+
+      await expect(host.registerDust(SEED, WALLET, NETWORK)).rejects.toThrow('1010: Invalid Transaction');
+
+      expect(await recorded()).toEqual([expect.objectContaining({ hash: HASH, kind: 'dust' })]);
+      expect(await feedEntries()).toEqual([refused]);
+    });
+
+    it('keeps a deregistration the node refused in the feed', async () => {
+      core.buildDustDeregistration.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('1010: Invalid Transaction'));
+      core.history.mockResolvedValue([refused]);
+
+      await expect(host.deregisterDust(SEED, WALLET, NETWORK)).rejects.toThrow('1010: Invalid Transaction');
+
+      expect(await recorded()).toEqual([expect.objectContaining({ hash: HASH, kind: 'dust' })]);
+      expect(await feedEntries()).toEqual([refused]);
+    });
+
+    it('records a deregistration before it is sent and returns its hash', async () => {
+      core.buildDustDeregistration.mockResolvedValue(finalizedTx());
+      let atSubmit: SubmittedTx[] = [];
+      core.submitFinalizedTransaction.mockImplementation(async () => {
+        atSubmit = await recorded();
+        return HASH;
+      });
+
+      await expect(host.deregisterDust(SEED, WALLET, NETWORK)).resolves.toEqual({ txHash: HASH });
+
+      expect(atSubmit).toEqual([expect.objectContaining({ hash: HASH, kind: 'dust' })]);
+    });
+
+    it('leaves a registration that cannot pay its fee yet out of the feed', async () => {
+      core.buildDustRegistration.mockRejectedValue(new core.NotYet('not yet'));
+      // The estimate that costed it left a rejection in history, as any reverted build does.
+      core.history.mockResolvedValue([refused]);
+
+      await expect(host.registerDust(SEED, WALLET, NETWORK)).resolves.toEqual({
+        txHash: null,
+        notYet: { feeSpecks: '5', availableSpecks: '1', secondsUntilAffordable: 60 },
+      });
+
+      expect(core.submitFinalizedTransaction).not.toHaveBeenCalled();
+      expect(await recorded()).toEqual([]);
+      expect(await feedEntries()).toEqual([]);
+    });
+
+    it('records nothing when there is nothing left to register', async () => {
+      core.buildDustRegistration.mockResolvedValue(null);
+
+      await expect(host.registerDust(SEED, WALLET, NETWORK)).resolves.toEqual({ txHash: null });
+
+      expect(core.submitFinalizedTransaction).not.toHaveBeenCalled();
+      expect(await recorded()).toEqual([]);
+    });
+  });
+
   describe('a transaction the ledger cannot hash', () => {
     const unhashable = () => ({
       transactionHash: () => {
@@ -235,6 +326,33 @@ describe('wallet-host submission records', () => {
       await vi.advanceTimersByTimeAsync(1);
 
       await expect(sent).resolves.toEqual({ txHash: 'facade-id' });
+    });
+
+    it('tells the panel when a record that missed the wait lands after the feed was read', async () => {
+      let release!: () => void;
+      core.stalledPut = new Promise<void>((resolve) => { release = resolve; });
+      const refused = { hash: HASH, lifecycle: { status: 'rejected' } };
+      core.history.mockResolvedValue([refused]);
+      core.deriveActivity.mockReturnValue([]);
+      core.buildTransferTransaction.mockResolvedValue(finalizedTx());
+      core.submitFinalizedTransaction.mockRejectedValue(new Error('1010: Invalid Transaction'));
+      await host.syncEnsure(SEED, WALLET, NETWORK);
+      vi.useFakeTimers();
+
+      const sent = expect(host.sendTokens(SEED, WALLET, NETWORK, [REQUEST])).rejects.toThrow('1010');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await sent;
+      // The panel reads on the verdict, while the record is still unwritten: the rejection is hidden.
+      await host.activityGet(SEED, WALLET, NETWORK);
+      expect(core.deriveActivity.mock.calls.at(-1)![0]).toEqual([]);
+      expect(activityChanges).toEqual([]);
+
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(activityChanges).toEqual([HASH]);
+      await host.activityGet(SEED, WALLET, NETWORK);
+      expect(core.deriveActivity.mock.calls.at(-1)![0]).toEqual([refused]);
     });
 
     it('still reports a failed send', async () => {
@@ -334,6 +452,22 @@ describe('wallet-host submission records', () => {
       expect(await recorded()).toEqual([
         expect.objectContaining({ hash: HASH, to: REQUEST.to, amount: '120', outputs: 1 }),
       ]);
+    });
+
+    it('keeps what one wallet prepared from another wallet submitting the same bytes', async () => {
+      core.buildTransferTransaction.mockResolvedValue(finalizedTx());
+      await host.transferBuild(SEED, WALLET, NETWORK, [REQUEST], true);
+
+      await host.transferSubmit('bb'.repeat(32), 'bob', NETWORK, BALANCED_HEX);
+
+      const bobs = JSON.parse(core.entries.get('activity/preprod/bob/submissions.json') ?? '[]') as SubmittedTx[];
+      expect(bobs).toEqual([expect.objectContaining({ hash: HASH, kind: 'send' })]);
+      expect(bobs[0]?.to).toBeUndefined();
+      expect(bobs[0]?.amount).toBeUndefined();
+
+      // Alice's own detail is still hers to use.
+      await host.transferSubmit(SEED, WALLET, NETWORK, BALANCED_HEX);
+      expect(await recorded()).toEqual([expect.objectContaining({ hash: HASH, to: REQUEST.to, amount: '120' })]);
     });
 
     it('forgets the oldest prepared detail once it holds fifty', async () => {

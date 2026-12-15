@@ -189,6 +189,38 @@ describe('mergeSubmissions', () => {
     expect(entries[0]?.deltas[0]?.amount).toBe(-120_000_000n);
   });
 
+  // History's own entry for a submission holds only a hash, which derives as a fee-only row.
+  const bare = (overrides: Partial<ActivityEntry>) =>
+    chainEntry({ kind: 'dust', outputs: 0, timestamp: new Date(NOW - 60_000), ...overrides });
+  const batch = submission({ to: undefined, tokenType: undefined, tokenKind: undefined, amount: undefined, outputs: 2 });
+
+  it('shows a pending batch as a send of its recorded transfers', () => {
+    const { entries } = mergeSubmissions([bare({ pending: true })], [batch], NOW);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'sent', outputs: 2, pending: true });
+  });
+
+  it('keeps a rejected batch a send, with its failure', () => {
+    const { entries } = mergeSubmissions([bare({ status: 'FAILURE' })], [batch], NOW);
+
+    expect(entries[0]).toMatchObject({ kind: 'sent', outputs: 2, status: 'FAILURE' });
+  });
+
+  it('leaves the kind to the chain once the entry shows what the wallet spent', () => {
+    // A dApp contract call is recorded as a plain send and lands paying only its fee.
+    const applied = bare({ paidFee: true, outputs: 0 });
+    const { entries } = mergeSubmissions([applied], [submission({ to: undefined, tokenType: undefined, amount: undefined })], NOW);
+
+    expect(entries[0]).toMatchObject({ kind: 'dust', outputs: 0 });
+  });
+
+  it('never turns a DUST registration into a send', () => {
+    const { entries } = mergeSubmissions([bare({ pending: true })], [submission({ kind: 'dust', outputs: undefined })], NOW);
+
+    expect(entries[0]?.kind).toBe('dust');
+  });
+
   it('prunes a submission unseen on chain past the pending TTL', () => {
     const stale = submission({ submittedAt: NOW - SUBMISSION_PENDING_TTL_MS - 1 });
     const { entries, prune } = mergeSubmissions([], [stale], NOW);

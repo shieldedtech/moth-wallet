@@ -232,6 +232,7 @@ export function mergeSubmissions(
       // sinks timestamp-less entries below the whole feed. For our own
       // submissions the recorded submit time is a faithful stand-in.
       if (!applied.timestamp) applied.timestamp = new Date(tx.submittedAt);
+      carrySendShape(applied, tx);
       graftSendDelta(applied, tx);
     } else if (now - tx.submittedAt < SUBMISSION_PENDING_TTL_MS) {
       entries.push(toPendingEntry(tx));
@@ -241,6 +242,19 @@ export function mergeSubmissions(
   }
 
   return { entries: sortActivity(entries), prune };
+}
+
+/**
+ * History's own entry for a submission holds only its hash until the chain
+ * applies it, which derives as a fee-only row. The record says it was a send and
+ * how many transfers it carried, whether or not it has a single amount to show.
+ */
+function carrySendShape(applied: ActivityEntry, tx: SubmittedTx): void {
+  if (tx.kind !== 'send') return;
+  const bare = applied.deltas.length === 0 && applied.dustDelta === 0n && !applied.paidFee;
+  if (!bare) return;
+  applied.kind = 'sent';
+  if (tx.outputs !== undefined) applied.outputs = tx.outputs;
 }
 
 /**

@@ -28,6 +28,8 @@ vi.mock('@shieldedtech/moth-browser', () => ({
   summarizeConnectorTransaction: vi.fn(),
   buildSwapIntent: vi.fn(),
   designateForDust: vi.fn(),
+  buildDustRegistration: vi.fn(),
+  buildDustDeregistration: vi.fn(),
   dedesignateFromDust: vi.fn(),
   submitFinalizedTransaction: vi.fn(),
   deriveShieldedPublicKeys: vi.fn(),

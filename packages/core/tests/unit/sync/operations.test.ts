@@ -5,6 +5,8 @@ import type { UtxoWithMeta, WalletFacade } from '@midnightntwrk/wallet-sdk/facad
 import { SubmissionError } from '@midnightntwrk/wallet-sdk/capabilities/submission';
 import { NodeClientError } from '@midnightntwrk/wallet-sdk/node-client/effect';
 import {
+  buildDustDeregistration,
+  buildDustRegistration,
   designateForDust,
   dedesignateFromDust,
   deriveWalletKeys,
@@ -113,6 +115,31 @@ describe('DUST operations on a fresh wallet', () => {
     expect(finalizeRecipe).toHaveBeenCalledWith(recipe);
     expect(submitTransaction).toHaveBeenCalledWith(finalized);
     expect(stages).toEqual(['building', 'proving', 'submitting']);
+  });
+
+  it('builds and proves a registration without submitting it, for a caller that records it first', async () => {
+    const coin = {
+      utxo: { type: NIGHT_TOKEN_ID, value: 1n },
+      meta: { ctime: new Date(), registeredForDustGeneration: false },
+    } as UtxoWithMeta;
+    const finalized = finalizedHandle();
+    const submitTransaction = vi.fn();
+    const stages: TxStage[] = [];
+    const facade = freshWalletFacade([coin], {
+      registerNightUtxosForDustGeneration: vi.fn().mockResolvedValue({ type: 'UNPROVEN_TRANSACTION', transaction: {} }),
+      finalizeRecipe: vi.fn().mockResolvedValue(finalized),
+      submitTransaction,
+    } as unknown as Partial<WalletFacade>);
+
+    await expect(
+      buildDustRegistration(facade, seedHex, 'devnet', undefined, (stage) => stages.push(stage)),
+    ).resolves.toBe(finalized);
+    expect(stages).toEqual(['building', 'proving']);
+    expect(submitTransaction).not.toHaveBeenCalled();
+  });
+
+  it('builds no registration when nothing is left to register', async () => {
+    await expect(buildDustRegistration(freshWalletFacade(), seedHex, 'devnet')).resolves.toBeNull();
   });
 
   it('treats a "Transaction Already Imported" rejection as success', async () => {
@@ -303,6 +330,28 @@ describe('DUST operations on a fresh wallet', () => {
     await expect(designateForDust(facade, seedHex, 'devnet', receiver)).resolves.toBe('tx-hash');
     const dustReceiver = registerNightUtxosForDustGeneration.mock.calls[0]![3];
     expect(dustReceiver).toBeDefined();
+  });
+
+  it('builds and proves a deregistration without submitting it', async () => {
+    const coin = {
+      utxo: { type: NIGHT_TOKEN_ID, value: 1n },
+      meta: { ctime: new Date(), registeredForDustGeneration: true },
+    } as UtxoWithMeta;
+    const finalized = finalizedHandle();
+    const submitTransaction = vi.fn();
+    const stages: TxStage[] = [];
+    const facade = freshWalletFacade([coin], {
+      deregisterFromDustGeneration: vi.fn().mockResolvedValue({ type: 'UNPROVEN_TRANSACTION', transaction: {} }),
+      balanceUnprovenTransaction: vi.fn().mockResolvedValue({ type: 'UNPROVEN_TRANSACTION', transaction: {} }),
+      finalizeRecipe: vi.fn().mockResolvedValue(finalized),
+      submitTransaction,
+    } as unknown as Partial<WalletFacade>);
+
+    await expect(
+      buildDustDeregistration(facade, seedHex, 'devnet', (stage) => stages.push(stage)),
+    ).resolves.toBe(finalized);
+    expect(stages).toEqual(['building', 'proving']);
+    expect(submitTransaction).not.toHaveBeenCalled();
   });
 
   it('deregisters registered NIGHT: build, balance, finalize, submit', async () => {
