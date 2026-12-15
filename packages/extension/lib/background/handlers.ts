@@ -48,6 +48,8 @@ import {
   getSnapshot,
   beginOp,
   endOp,
+  beginRead,
+  endRead,
   hasOpenPorts,
   syncDefersAutoLock,
   hasOpsInFlight,
@@ -722,7 +724,9 @@ export function registerHandlers(): void {
     const session = await getSession();
     if (!session) throw new Error('Wallet is locked');
     const network = await getNetworkConfig();
-    beginOp();
+    // A read, not an op: it waits for the engine to start, which against an
+    // unreachable node can outlast the panel, and must not hold off the auto-lock.
+    beginRead();
     try {
       return await offscreen.activityGet({
         seedHex: session.seedHex,
@@ -730,7 +734,7 @@ export function registerHandlers(): void {
         network,
       });
     } finally {
-      endOp();
+      endRead();
     }
   });
 
