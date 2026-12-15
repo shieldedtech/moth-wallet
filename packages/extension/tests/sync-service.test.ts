@@ -187,6 +187,24 @@ describe('sync-service teardown', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  // A feed read left pending when the panel closed used to count as an op, so an
+  // unreachable node kept the auto-lock deferred for as long as the read hung (#355).
+  it('a panel read keeps the document up without deferring the auto-lock', async () => {
+    vi.useFakeTimers();
+    const { port, disconnect } = fakePort();
+    sync.addPort(port);
+    sync.beginRead();
+    disconnect();
+
+    expect(sync.hasOpsInFlight()).toBe(false);
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS * 2);
+    expect(close).not.toHaveBeenCalled();
+
+    sync.endRead();
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('does nothing when no document exists', async () => {
     exists.mockResolvedValue(false);
 

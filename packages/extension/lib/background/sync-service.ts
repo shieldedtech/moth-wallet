@@ -40,6 +40,9 @@ let currentNetwork: NetworkConfig | null = null;
 let pendingStart: Promise<void> | null = null;
 // Operations (panel sends, dApp connector builds/submits) currently in flight.
 let opsInFlight = 0;
+// Panel reads currently in flight. They keep the document up like an op, but never
+// defer the auto-lock: a read that hangs on an unreachable node must not hold the seed.
+let readsInFlight = 0;
 // The transaction stage in progress, stamped when it began: replayed to each new port
 // and cleared when the last op ends, so a panel opened mid-proof can show progress.
 let lastTxStage: { stage: TxStage; since: number } | null = null;
@@ -218,6 +221,21 @@ export function endOp(): void {
   maybeScheduleTeardown();
 }
 
+/** Bracket a panel read that needs the offscreen document: holds off the idle
+ *  teardown like beginOp, without counting towards hasOpsInFlight. */
+export function beginRead(): void {
+  lifecycleEpoch++;
+  cancelTeardown();
+  readsInFlight++;
+  acquireKeepalive();
+}
+
+export function endRead(): void {
+  readsInFlight = Math.max(0, readsInFlight - 1);
+  releaseKeepalive();
+  maybeScheduleTeardown();
+}
+
 // Another extension's side panel covers Moth's without closing it, so the covered
 // panel keeps its port. Panels report visibility so a prompt is never sent only there.
 const hiddenPorts = new Set<Port>();
@@ -330,7 +348,13 @@ export function broadcastApproval(id: string | null): void {
 // approval popup may hold no balances port, so it's checked explicitly — don't
 // tear the wallet down under a pending dApp decision.
 function idle(): boolean {
-  return ports.size === 0 && setupPorts.size === 0 && opsInFlight === 0 && !hasPendingApproval();
+  return (
+    ports.size === 0 &&
+    setupPorts.size === 0 &&
+    opsInFlight === 0 &&
+    readsInFlight === 0 &&
+    !hasPendingApproval()
+  );
 }
 
 function cancelTeardown(): void {
