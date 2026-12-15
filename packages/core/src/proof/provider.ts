@@ -31,8 +31,18 @@ import {
 } from '@midnightntwrk/wallet-sdk/capabilities/proving';
 import {Effect} from 'effect';
 import {WasmProver} from '@midnightntwrk/wallet-sdk/prover-client/effect';
+import {ProofError} from '../types/errors.js';
+import {isLoopbackProofServer, type ProverConfig} from '../types/network.js';
+import {
+  boundProvingProvider,
+  contractCircuitPayloads,
+  walletCircuitPayloads,
+  type AttestedChannel,
+  type AttestedSessionModule,
+  type ProofPayloadLedger,
+  type ServerProverConfig,
+} from './attested-channel.js';
 import {ProofClient} from './client.js';
-import type {ProverConfig} from '../types/network.js';
 
 /** The facade's proving service: routes each transaction to the backend for the ledger version that authored it. */
 export type WalletProvingService = VersionedProvingService<AnyVersionUnboundTransaction, AnyVersionUnprovenTransaction>;
@@ -193,12 +203,73 @@ function zkirDispatchingProvider(keys: CircuitKeySource): ledger.ProvingProvider
   };
 }
 
+let attestedChannelFactory: ((config: ServerProverConfig) => Promise<AttestedChannel>) | null = null;
+
+/** Test seam. `null` restores the local attestation session. */
+export function setAttestedChannelFactory(
+  factory: ((config: ServerProverConfig) => Promise<AttestedChannel>) | null,
+): void {
+  attestedChannelFactory = factory;
+}
+
+/**
+ * `plain` is the loopback proof server, which has no quote to check.
+ * `attested` has a stored pin. Any other remote server throws before a witness
+ * can be posted.
+ */
+function serverTransport(config: ServerProverConfig): 'plain' | 'attested' {
+  if (config.attestation) {
+    let protocol: string;
+    try {
+      protocol = new URL(config.url).protocol;
+    } catch {
+      throw new ProofError(`Invalid proof server URL "${config.url}"`);
+    }
+    if (protocol !== 'https:') {
+      throw new ProofError(
+        `Attested proof server URL "${config.url}" must use https so the witness is sent on the pinned channel.`,
+      );
+    }
+    if (typeof process === 'undefined' || !process.versions?.node) {
+      throw new ProofError(
+        `Checking the proof server at ${config.url} needs the Node wallet (CLI, TUI, or daemon).`,
+      );
+    }
+    return 'attested';
+  }
+  if (isLoopbackProofServer(config.url)) return 'plain';
+  throw new ProofError(
+    `Proof server ${config.url} has no measurement pin, so the witness stays in this process.`,
+  );
+}
+
+async function openAttestedChannel(config: ServerProverConfig): Promise<AttestedChannel> {
+  if (!config.attestation) {
+    throw new ProofError(`Proof server ${config.url} has no measurement pin, so the witness stays in this process.`);
+  }
+  if (attestedChannelFactory) return attestedChannelFactory(config);
+  // Non-literal so the browser bundle does not pull in the Node TLS session.
+  const specifier = './attested-session.js';
+  const loaded = await (import(specifier) as Promise<AttestedSessionModule>);
+  return loaded.openAttestedProofChannel({ ...config, attestation: config.attestation });
+}
+
+function attestedProvingProvider(
+  config: ServerProverConfig,
+  payloads: ReturnType<typeof contractCircuitPayloads>,
+): ledger.ProvingProvider {
+  return boundProvingProvider(() => openAttestedChannel(config), payloads);
+}
+
 /** Build the low-level provider used by contracts and the dApp connector. */
 export function createProvingProvider(
   config: ProverConfig,
   keyMaterialProvider: KeyMaterialProvider,
 ): ledger.ProvingProvider {
   if (config.type === 'server') {
+    if (serverTransport(config) === 'attested') {
+      return attestedProvingProvider(config, contractCircuitPayloads(keyMaterialProvider));
+    }
     // A client per key location, since each answers its circuit from that location's keys.
     const clients = new Map<string, ledger.ProvingProvider>();
     const clientFor = (keyLocation: string) => {
@@ -254,9 +325,27 @@ function keysFromZkConfig(zkConfigProvider: ZKConfigProvider<string>, kit: Proof
   };
 }
 
+function keyMaterialFrom(keys: ContractKeys): KeyMaterialProvider {
+  return {
+    getZKIR: async (keyLocation) => (await keys.lookup(keyLocation)).ir,
+    getProverKey: async (keyLocation) => (await keys.lookup(keyLocation)).proverKey,
+    getVerifierKey: async (keyLocation) => (await keys.lookup(keyLocation)).verifierKey,
+  };
+}
+
+/** Ledger-v9 frames a proof-server body differently from ledger-v8, so a remote pin uses both. */
+const ledgerV9Payloads: ProofPayloadLedger = {
+  createCheckPayload: (preimage, ir) => ledgerV9.createCheckPayload(preimage, ir),
+  createProvingPayload: (preimage, overwriteBindingInput, keyMaterial) =>
+    ledgerV9.createProvingPayload(preimage, overwriteBindingInput, keyMaterial),
+  parseCheckResult: (result) => ledgerV9.parseCheckResult(result),
+};
+
 /**
  * Build the Midnight.js proof provider for contracts of both ledger eras. In process, each
  * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for compactc 0.36.
+ * A remote proof server posts only after its local attestation session is open, with each era's
+ * own payload framing. A loopback server stays on midnight-js's HTTP client.
  */
 export function createProofProvider(
   config: ProverConfig,
@@ -264,6 +353,20 @@ export function createProofProvider(
   kit: ProofProviderKit = ownProofProviderKit,
 ): ProofProvider {
   if (config.type === 'server') {
+    if (serverTransport(config) === 'attested') {
+      const keys = keysFromZkConfig(zkConfigProvider, kit);
+      const material = keyMaterialFrom(keys);
+      const v8 = attestedProvingProvider(config, contractCircuitPayloads(material));
+      const v9 = {
+        ...boundProvingProvider(
+          () => openAttestedChannel(config),
+          contractCircuitPayloads(material, ledgerV9Payloads),
+          ledgerV9Payloads,
+        ),
+        lookupKey: (keyLocation: string) => keys.lookup(keyLocation),
+      };
+      return kit.createProofProviderFromProvingProviders({v8, v9});
+    }
     return kit.httpClientProofProvider({url: config.url, zkConfigProvider});
   }
   const provider = zkirDispatchingProvider(wasmKeyMaterialProvider(keysFromZkConfig(zkConfigProvider, kit)));
@@ -281,12 +384,45 @@ function orThrow<R>(either: EitherLike<R>): R {
 }
 
 /**
+ * A remote proof server, proved per ledger version on the pinned channel.
+ * Loopback keeps the SDK's own server client, which frames each version itself.
+ */
+function attestedWalletProvingService(config: ServerProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
+  const v8Provider = attestedProvingProvider(config, walletCircuitPayloads());
+  const v9Keys = sdkKeyMaterial('v9');
+  const v9Provider = {
+    ...boundProvingProvider(() => openAttestedChannel(config), walletCircuitPayloads(ledgerV9Payloads), ledgerV9Payloads),
+    lookupKey: (keyLocation: string) => v9Keys.lookupKey(keyLocation),
+  };
+  const v8Epoch = ProtocolVersion.epochOf(ProtocolVersion.MinSupportedVersion, forks.v9);
+  const v9Epoch = ProtocolVersion.epochOf(forks.v9, forks.v9);
+  const services = orThrow(
+    ProtocolVersion.makeRegistry<VersionProvingServiceEffect>([
+      ...(forks.v9 > ProtocolVersion.MinSupportedVersion
+        ? [
+            {
+              range: v8Epoch,
+              value: onlyFrom(fromV8ProvingProvider(v8Provider), isV8Transaction, v8Epoch),
+            },
+          ]
+        : []),
+      {
+        range: v9Epoch,
+        value: onlyFrom(fromV9ProvingProvider(v9Provider), isV9Transaction, v9Epoch),
+      },
+    ]),
+  );
+  return wrapVersionedEffectService(makeVersionedProvingServiceEffect(services));
+}
+
+/**
  * Build the wallet facade's proving service, with a backend per ledger version.
  * A transaction is proved by the backend for the ledger version that authored
  * its bytes, and the boundary between the two is the chain's fork schedule.
  */
 export function createWalletProvingService(config: ProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
   if (config.type === 'server') {
+    if (serverTransport(config) === 'attested') return attestedWalletProvingService(config, forks);
     // One proof server under every key: the SDK drives it with each ledger
     // version on its own side of the fork.
     return orThrow(makeDefaultVersionedProvingService({provingServerUrl: new URL(config.url)}, forks));
@@ -373,5 +509,10 @@ function onlyFrom<TProven extends AnyVersionUnboundTransaction, TUnproven extend
 
 /** Proof servers need a preflight; local WASM proving has no remote health check. */
 export async function ensureProverReady(config: ProverConfig): Promise<void> {
-  if (config.type === 'server') await new ProofClient(config.url).ensureReady();
+  if (config.type !== 'server') return;
+  if (serverTransport(config) === 'attested') {
+    await (await openAttestedChannel(config)).ready();
+    return;
+  }
+  await new ProofClient(config.url).ensureReady();
 }

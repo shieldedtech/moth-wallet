@@ -65,6 +65,9 @@ const networkState = (over: Partial<NetworkConfigState> = {}): NetworkConfigStat
   editAuthHeader: vi.fn(() => vi.fn()),
   setProverType: vi.fn(),
   editProverUrl: vi.fn(),
+  pinText: '',
+  pinInvalid: false,
+  editProofServerPin: vi.fn(),
   resetEndpoints: vi.fn(),
   enableDeveloperMode: vi.fn(),
   save: vi.fn(),
@@ -143,7 +146,7 @@ describe('value-bearing networks', () => {
       developerMode: false, available: selectableNetworks(false, 'preprod'),
       needsValueWarning: false,
       pick: vi.fn(), edit: vi.fn(() => vi.fn()), editAuthHeader: vi.fn(() => vi.fn()),
-      setProverType: vi.fn(), editProverUrl: vi.fn(), resetEndpoints: vi.fn(),
+      setProverType: vi.fn(), editProverUrl: vi.fn(), pinText: '', pinInvalid: false, editProofServerPin: vi.fn(), resetEndpoints: vi.fn(),
       enableDeveloperMode: vi.fn(), save: vi.fn(),
       ...over,
     }) as NetworkConfigState;

@@ -773,6 +773,15 @@
   "network_proofServerUrl": {
     "message": "Proof-Server-URL"
   },
+  "network_proofServerPin": {
+    "message": "Proof-Server-Pin"
+  },
+  "network_proofServerPinHelp": {
+    "message": "JSON-Messwerte für einen entfernten Proof-Server. Dieser Browser sieht das Peer-Zertifikat nicht, daher kann ein entfernter Proof-Server hier nicht beweisen. Der Witness bleibt in der Erweiterung. Localhost braucht keinen Pin."
+  },
+  "network_proofServerPinInvalid": {
+    "message": "Der Proof-Server-Pin ist kein gültiges JSON oder es fehlt ein Messwert."
+  },
   "network_proving": {
     "message": "Beweiserstellung"
   },

@@ -16,6 +16,8 @@ export interface NetworkState {
   indexerUrl: string;
   proverType: 'server' | 'wasm';
   proofServerUrl: string;
+  /** JSON pin for a remote proof server. Empty when none is stored. */
+  proofServerPin: string;
   blockHeight: number;
   connected: boolean;
 }

@@ -773,6 +773,15 @@
   "network_proofServerUrl": {
     "message": "URL del servidor de pruebas"
   },
+  "network_proofServerPin": {
+    "message": "Mediciones del servidor de pruebas"
+  },
+  "network_proofServerPinHelp": {
+    "message": "Mediciones JSON de un servidor de pruebas remoto. Este navegador no ve el certificado del par, así que un servidor remoto no puede probar desde la extensión. El witness permanece en la extensión. Localhost no necesita mediciones."
+  },
+  "network_proofServerPinInvalid": {
+    "message": "Las mediciones del servidor de pruebas no son un JSON válido o falta un campo."
+  },
   "network_proving": {
     "message": "Generación de pruebas"
   },

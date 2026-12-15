@@ -773,6 +773,15 @@
   "network_proofServerUrl": {
     "message": "URL du serveur de preuve"
   },
+  "network_proofServerPin": {
+    "message": "Mesures du serveur de preuve"
+  },
+  "network_proofServerPinHelp": {
+    "message": "Mesures JSON d’un serveur de preuve distant. Ce navigateur ne voit pas le certificat du pair, donc un serveur distant ne peut pas prouver depuis l’extension. Le witness reste dans l’extension. Localhost n’a pas besoin de mesures."
+  },
+  "network_proofServerPinInvalid": {
+    "message": "Les mesures du serveur de preuve ne sont pas un JSON valide ou il manque un champ."
+  },
   "network_proving": {
     "message": "Génération de preuves"
   },

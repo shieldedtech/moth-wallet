@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import TextInput from 'ink-text-input';
-import { serverProver, SUPPORTED_NETWORKS } from '@shieldedtech/moth-wallet';
+import { applyStoredProofServerPin, parseProofServerAttestation, serverProver, SUPPORTED_NETWORKS } from '@shieldedtech/moth-wallet';
 import type { NetworkState } from '../types.js';
 import type { NetworkOverrides } from '../settings.js';
 import { SectionHeader } from '../components/SectionHeader.js';
@@ -45,6 +45,11 @@ interface NetworkProps {
 
 const NETWORKS: readonly string[] = SUPPORTED_NETWORKS;
 
+function pinOrUndefined(raw: string) {
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : parseProofServerAttestation(trimmed);
+}
+
 type UrlField = 'nodeUrl' | 'indexerUrl' | 'proofServerUrl';
 
 const ENDPOINT_ROWS: { field: Exclude<UrlField, 'proofServerUrl'>; label: string }[] = [
@@ -54,6 +59,7 @@ const ENDPOINT_ROWS: { field: Exclude<UrlField, 'proofServerUrl'>; label: string
 
 type SettingRow =
   | { kind: 'url'; field: UrlField; label: string }
+  | { kind: 'pin'; label: string }
   | { kind: 'prover'; label: string };
 
 type CardanoRow =
@@ -71,7 +77,10 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
     ...ENDPOINT_ROWS.map((row): SettingRow => ({ kind: 'url', ...row })),
     { kind: 'prover', label: 'Proving' },
     ...(network.proverType === 'server'
-      ? [{ kind: 'url', field: 'proofServerUrl', label: 'Proof URL' } satisfies SettingRow]
+      ? [
+          { kind: 'url', field: 'proofServerUrl', label: 'Proof URL' } satisfies SettingRow,
+          { kind: 'pin', label: 'Proof pin' } satisfies SettingRow,
+        ]
       : []),
   ];
   const cardanoRows = CARDANO_ROWS;
@@ -81,7 +90,7 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
     const active = NETWORKS.indexOf(network.id);
     return active >= 0 ? active : 0;
   });
-  const [editField, setEditField] = useState<UrlField | 'blockfrost' | null>(null);
+  const [editField, setEditField] = useState<UrlField | 'proofServerPin' | 'blockfrost' | null>(null);
   const [editValue, setEditValue] = useState('');
   const [message, setMessage] = useState('');
 
@@ -119,12 +128,20 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
         const proverType = network.proverType === 'server' ? 'wasm' : 'server';
         onSaveOverrides(
           network.id,
-          { prover: proverType === 'wasm' ? { type: 'wasm' } : serverProver(network.proofServerUrl) },
+          {
+            prover: proverType === 'wasm'
+              ? { type: 'wasm' }
+              : applyStoredProofServerPin(serverProver(network.proofServerUrl), pinOrUndefined(network.proofServerPin)),
+          },
         );
         setMessage(`Proving set to ${proverType === 'wasm' ? 'local WASM' : 'proof server'}`);
       } else if (settingRow?.kind === 'url') {
         setEditValue(network[settingRow.field]);
         setEditField(settingRow.field);
+        setMessage('');
+      } else if (settingRow?.kind === 'pin') {
+        setEditValue(network.proofServerPin);
+        setEditField('proofServerPin');
         setMessage('');
       } else if (cardanoRow?.kind === 'cardanoNetwork') {
         // Not editable. The pairing is derived from the Midnight network above;
@@ -160,8 +177,20 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
       setEditField(null);
       return;
     }
+    if (editField === 'proofServerPin') {
+      try {
+        onSaveOverrides(network.id, {
+          prover: applyStoredProofServerPin(serverProver(network.proofServerUrl), pinOrUndefined(editValue)),
+        });
+        setMessage(editValue.trim() === '' ? 'Proof pin cleared' : 'Proof pin saved');
+        setEditField(null);
+      } catch (cause) {
+        setMessage(cause instanceof Error ? cause.message : String(cause));
+      }
+      return;
+    }
     const overrides: NetworkOverrides = editField === 'proofServerUrl'
-      ? { prover: serverProver(editValue) }
+      ? { prover: applyStoredProofServerPin(serverProver(editValue), pinOrUndefined(network.proofServerPin)) }
       : { [editField]: editValue };
     onSaveOverrides(network.id, overrides);
     setMessage(`Saved ${editField}`);
@@ -219,7 +248,8 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
           {settingRows.map((row, i) => {
             const idx = networkCount + i;
             const isHi = idx === highlighted;
-            const editing = row.kind === 'url' && editField === row.field;
+            const editing = (row.kind === 'url' && editField === row.field)
+              || (row.kind === 'pin' && editField === 'proofServerPin');
             return (
               <Box key={row.kind === 'url' ? row.field : row.kind} flexDirection="column">
                 <Box>
@@ -230,14 +260,16 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
                     <Text dimColor>
                       {row.kind === 'prover'
                         ? (network.proverType === 'wasm' ? 'WASM (local)' : 'Proof server')
-                        : network[row.field]}
+                        : row.kind === 'pin'
+                          ? (network.proofServerPin.trim() ? 'stored' : 'none')
+                          : network[row.field]}
                     </Text>
                   )}
                 </Box>
-                {editing && row.kind === 'url' && (
+                {editing && (row.kind === 'url' || row.kind === 'pin') && (
                   <Box paddingLeft={11}>
                     <TextInput value={editValue} onChange={setEditValue}
-                      onSubmit={saveEdit} placeholder="https://..." />
+                      onSubmit={saveEdit} placeholder={row.kind === 'pin' ? '{...}' : 'https://...'} />
                   </Box>
                 )}
               </Box>
