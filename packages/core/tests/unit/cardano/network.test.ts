@@ -80,6 +80,12 @@ describe('resolveCardanoNetwork', () => {
     expect(() => resolveCardanoNetwork('preview', { cnightAssetName: 'abc' })).toThrow(/even number/);
   });
 
+  it("defaults each network to its own Demeter Blockfrost endpoint", () => {
+    expect(resolveCardanoNetwork('mainnet').blockfrostUrl).toBe('https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0');
+    expect(resolveCardanoNetwork('preprod').blockfrostUrl).toBe('https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0');
+    expect(resolveCardanoNetwork('preview').blockfrostUrl).toBe('https://cardano-preview.blockfrost-m1.dmtr.host/api/v0');
+  });
+
   it('rejects a Blockfrost URL that is not http(s) — CWE-918', () => {
     expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: 'file:///etc/passwd' })).toThrow();
   });

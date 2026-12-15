@@ -44,7 +44,7 @@ export class BlockfrostKeyMissingError extends WalletError {
   constructor() {
     super(
       'INVALID_INPUT',
-      'No Blockfrost project id configured. Cardano reads and transactions need one.',
+      'No Demeter API key configured. Cardano reads and transactions need one.',
     );
     this.name = 'BlockfrostKeyMissingError';
   }
@@ -117,7 +117,7 @@ export async function withCardanoSession<T>(
     );
   } catch (err) {
     throw new NetworkError(
-      `Could not reach Blockfrost at ${config.blockfrostUrl}. Check the URL and project id.`,
+      `Could not reach Demeter at ${config.blockfrostUrl}. Check the URL and API key.`,
       err,
     );
   }

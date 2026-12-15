@@ -464,8 +464,9 @@ account 0), so there is nothing extra to back up — but an account imported fro
 a raw hex seed has no Cardano address at all, because CIP-1852 starts from
 BIP-39 entropy and a seed cannot be turned back into it.
 
-Reads and submission go through Blockfrost. Set a project id first — get one
-free at [blockfrost.io](https://blockfrost.io):
+Reads and submission go through [Demeter](https://demeter.run)'s
+Blockfrost-compatible API. Create a Blockfrost port there for the Cardano
+network you use, then set its API key (the config key keeps its old name):
 
 ```bash
 moth config set blockfrost-project-id <id>   # or MOTH_BLOCKFROST_PROJECT_ID

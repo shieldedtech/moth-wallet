@@ -74,7 +74,7 @@ async function fetchPage(
     try {
       response = await fetch(url, { headers: { project_id: projectId } });
     } catch (err) {
-      throw new NetworkError(`Could not reach Blockfrost at ${config.blockfrostUrl}.`, err);
+      throw new NetworkError(`Could not reach Demeter at ${config.blockfrostUrl}.`, err);
     }
     // Blockfrost answers 404 for an address it has never seen, which holds nothing.
     if (response.status === 404) return [];
@@ -83,10 +83,10 @@ async function fetchPage(
       continue;
     }
     if (!response.ok) {
-      throw new NetworkError(`Blockfrost answered ${response.status} while listing UTXOs.`);
+      throw new NetworkError(`Demeter answered ${response.status} while listing UTXOs.`);
     }
     const body: unknown = await response.json();
-    if (!Array.isArray(body)) throw new NetworkError('Blockfrost returned an unexpected UTXO page.');
+    if (!Array.isArray(body)) throw new NetworkError('Demeter returned an unexpected UTXO page.');
     return body as BlockfrostUtxo[];
   }
 }

@@ -45,7 +45,7 @@ const MAINNET_VALIDATOR = 'addr1w9e7ft4rrdd4rkdseguxr9hudfxyytm5ckh2qy0yhz7lfeg9
 const MAINNET_POLICY = '73e4aea31b5b51d9b0ca386196fc6a4c422f74c5aea011e4b8bdf4e5';
 const TESTNET_VALIDATOR = 'addr_test1wplxjzranravtp574s2wz00md7vz9rzpucu252je68u9a8qzjheng';
 const TESTNET_POLICY = '7e69087d98fac5869eac14e13dfb6f98228c41e638aa2a59d1f85e9c';
-const MAINNET_BLOCKFROST = 'https://cardano-mainnet.blockfrost.io/';
+const MAINNET_BLOCKFROST = 'https://cardano-mainnet.blockfrost-m1.dmtr.host/';
 // The cNIGHT token: mainnet's unit, and the policy preview and preprod share.
 const MAINNET_CNIGHT_UNIT = '0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa4e49474854';
 const TESTNET_CNIGHT_POLICY = 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1';

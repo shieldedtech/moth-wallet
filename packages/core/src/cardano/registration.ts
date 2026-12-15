@@ -171,7 +171,7 @@ async function registrationUtxo(session: CardanoSession, row: BlockfrostUtxo): P
   const [utxo] = await session.lucid.utxosByOutRef([
     { txHash: row.tx_hash, outputIndex: row.output_index },
   ]);
-  if (!utxo) throw new NetworkError('Could not read the DUST registration from Blockfrost. Try again.');
+  if (!utxo) throw new NetworkError('Could not read the DUST registration from Demeter. Try again.');
   return utxo;
 }
 

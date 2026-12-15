@@ -43,7 +43,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Mainnet: {
     network: 'Mainnet',
     networkId: 1,
-    blockfrostUrl: 'https://cardano-mainnet.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: '0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa',
     cnightAssetName: '4e49474854',
     explorerUrl: 'https://cexplorer.io',
@@ -51,7 +51,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Preprod: {
     network: 'Preprod',
     networkId: 0,
-    blockfrostUrl: 'https://cardano-preprod.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preprod.cexplorer.io',
@@ -59,7 +59,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Preview: {
     network: 'Preview',
     networkId: 0,
-    blockfrostUrl: 'https://cardano-preview.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-preview.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preview.cexplorer.io',
@@ -134,7 +134,7 @@ export function resolveCardanoNetwork(
   const base = DEFAULTS[network];
 
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
-  validateNetworkUrl(blockfrostUrl, 'Blockfrost URL');
+  validateNetworkUrl(blockfrostUrl, 'Demeter URL');
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;
   assertHex(cnightPolicyId, 'cNIGHT policy id');

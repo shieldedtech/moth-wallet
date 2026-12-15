@@ -1941,7 +1941,7 @@
     "message": "Ce compte a été restauré depuis une graine hexadécimale : il n'a donc pas d'adresse Cardano. Les clés Cardano proviennent d'une phrase de récupération."
   },
   "cardano_errorNoBlockfrostKey": {
-    "message": "Ajoutez un identifiant de projet Blockfrost dans les Réglages pour lire Cardano et envoyer des transactions."
+    "message": "Ajoutez une clé API Demeter dans les Réglages pour lire Cardano et envoyer des transactions."
   },
   "cardano_errorNoCnight": {
     "message": "Il vous faut au moins un cNIGHT pour vous enregistrer."
@@ -1968,13 +1968,13 @@
     "message": "Cardano"
   },
   "cardano_settingsBlockfrostLabel": {
-    "message": "Identifiant de projet Blockfrost"
+    "message": "Clé API Demeter"
   },
   "cardano_settingsBlockfrostHint": {
-    "message": "Nécessaire pour lire Cardano et envoyer des transactions cNIGHT. Gratuit sur blockfrost.io."
+    "message": "Nécessaire pour lire Cardano et envoyer des transactions cNIGHT. Créez un port Blockfrost sur demeter.run pour en obtenir une."
   },
   "cardano_settingsBlockfrostStored": {
-    "message": "Enregistré. Saisissez un nouvel identifiant pour le remplacer."
+    "message": "Enregistrée. Saisissez une nouvelle clé pour la remplacer."
   },
   "cardano_settingsSaved": {
     "message": "Réglages Cardano enregistrés"
@@ -2187,7 +2187,7 @@
     "message": "C'est déjà là que ce cNIGHT envoie son DUST."
   },
   "cardano_settingsBlockfrostFor": {
-    "message": "Identifiant de projet Blockfrost pour $1"
+    "message": "Clé API Demeter pour $1"
   },
   "cardano_settingsNoNetwork": {
     "message": "Aucun réseau Cardano n'est associé à $1."
@@ -2307,12 +2307,12 @@
     "message": "L’enregistrement DUST n’a pas pu être lu."
   },
   "cardano_settingsBlockfrostUrlLabel": {
-    "message": "URL de l'API Blockfrost"
+    "message": "URL de l'API Demeter"
   },
   "cardano_settingsBlockfrostUrlFor": {
-    "message": "URL de l'API Blockfrost pour $1"
+    "message": "URL de l'API Demeter pour $1"
   },
   "cardano_settingsBlockfrostUrlHint": {
-    "message": "Laissez vide pour utiliser blockfrost.io. Toute API compatible avec Blockfrost convient. L'identifiant de projet est envoyé à cette adresse."
+    "message": "Laissez vide pour utiliser Demeter. Toute API compatible avec Blockfrost convient. La clé API est envoyée à cette adresse."
   }
 }

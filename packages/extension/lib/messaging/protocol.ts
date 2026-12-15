@@ -185,7 +185,7 @@ export interface ExtensionSettings {
   /**
    * Blockfrost-compatible API base URLs keyed by Cardano network, set under
    * Settings → Cardano. An endpoint serves one network, like a project id, so
-   * the URL switches with the network too. Absent means blockfrost.io.
+   * the URL switches with the network too. Absent means the Demeter default.
    *
    * The project id for the network is sent to this host as the `project_id`
    * header. Some providers accept the key inside the hostname instead, so

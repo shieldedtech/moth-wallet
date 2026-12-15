@@ -678,7 +678,7 @@ export function App({ networkId: networkIdProp }: AppProps) {
             return resolveActiveCardanoKey(storage, activeWalletName, secret!.mnemonic, secret!.importedPhrases);
           };
           const chainReason = !reason && cardanoConfig && !cardanoConfig.blockfrostProjectId
-            ? 'No Blockfrost project ID configured. Add one on the Network screen (press n) under Cardano, or set MOTH_BLOCKFROST_PROJECT_ID.'
+            ? 'No Demeter API key configured. Add one on the Network screen (press n) under Cardano, or set MOTH_BLOCKFROST_PROJECT_ID.'
             : undefined;
 
           // Each action opens its own short-lived session rather than holding
