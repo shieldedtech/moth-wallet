@@ -6,7 +6,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { t, type MessageKey } from '../../lib/i18n';
 import { sendMessage, type ExtensionSettings } from '../../lib/messaging/protocol';
 // Pure pairing lookup — no Lucid, safe in the panel bundle.
-import { cardanoNetworkFor } from '@shieldedtech/moth-wallet/cardano/network';
+import { cardanoNetworkFor, resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
 import {
   loadAppearance,
   saveAppearance,
@@ -62,6 +62,8 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
   // showing it back invites shoulder-surfing for no benefit — the user does not
   // need to read it, only to replace it. Empty draft means "leave as is".
   const [blockfrostDraft, setBlockfrostDraft] = useState('');
+  // Shown back, unlike the id: the user has to see which provider is in use.
+  const [blockfrostUrlDraft, setBlockfrostUrlDraft] = useState('');
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
   // "Clear cache and resync": confirm first, because it discards an hour of
@@ -116,6 +118,7 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
     ]);
     setSettings(s);
     setResolverDraft(s.nameResolverUrl ?? '');
+    setBlockfrostUrlDraft(s.blockfrostUrls[cardanoNetworkFor(s.network) ?? ''] ?? '');
     setSiteCount(Object.keys(grants).length);
     setBookCount(book.length);
   };
@@ -134,6 +137,20 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
       }),
     );
     setBlockfrostDraft('');
+  };
+
+  // Per Cardano network, like the id: an endpoint serves one network. Empty
+  // clears the entry, and the background drops a URL it cannot parse, so the
+  // field always shows what is really in force.
+  const saveBlockfrostUrl = async () => {
+    if (!cardanoNetwork) return;
+    const { [cardanoNetwork]: _previous, ...others } = settings!.blockfrostUrls;
+    const value = blockfrostUrlDraft.trim();
+    const next = await sendMessage('settingsSet', {
+      blockfrostUrls: value === '' ? others : { ...others, [cardanoNetwork]: value },
+    });
+    setSettings(next);
+    setBlockfrostUrlDraft(next.blockfrostUrls[cardanoNetwork] ?? '');
   };
 
   const saveResolver = async () => {
@@ -308,6 +325,26 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
             onChange={(e) => setBlockfrostDraft(e.target.value)}
             onBlur={() => void saveBlockfrost()}
             aria-label={t('cardano_settingsBlockfrostLabel')}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5 px-4 py-[13px]">
+          <span className="block text-sm font-medium">
+            {cardanoNetwork
+              ? t('cardano_settingsBlockfrostUrlFor', [cardanoNetwork])
+              : t('cardano_settingsBlockfrostUrlLabel')}
+          </span>
+          <span className="block text-[12.5px] text-muted-foreground">
+            {t('cardano_settingsBlockfrostUrlHint')}
+          </span>
+          <Input
+            type="url"
+            inputMode="url"
+            disabled={!cardanoNetwork}
+            value={blockfrostUrlDraft}
+            onChange={(e) => setBlockfrostUrlDraft(e.target.value)}
+            onBlur={() => void saveBlockfrostUrl()}
+            placeholder={cardanoNetwork ? resolveCardanoNetwork(settings.network).blockfrostUrl : undefined}
+            aria-label={t('cardano_settingsBlockfrostUrlLabel')}
           />
         </div>
 

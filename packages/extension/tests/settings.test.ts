@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
 import { DEFAULT_NETWORKS, serverProver } from '@shieldedtech/moth-wallet/types/network';
-import { DEFAULT_SETTINGS, getNetworkConfig, getSettings, updateSettings } from '../lib/background/settings';
+import {
+  DEFAULT_SETTINGS,
+  blockfrostEndpointFor,
+  getNetworkConfig,
+  getSettings,
+  updateSettings,
+} from '../lib/background/settings';
 
 describe('extension settings', () => {
   beforeEach(() => fakeBrowser.reset());
@@ -24,7 +30,7 @@ describe('extension settings', () => {
       indexerUrl: customEndpoints.indexerUrl,
       prover: serverProver(customEndpoints.proofServerUrl),
     };
-    expect(await getSettings()).toEqual({ network: 'preview', customEndpoints: migratedEndpoints, autoLockMinutes: 60, nameResolverUrl: null, preseedWarming: false, developerMode: false, blockfrostProjectId: null, blockfrostProjectIds: {}, blockfrostUrl: null, cnightPolicyId: null, cnightAssetName: null });
+    expect(await getSettings()).toEqual({ network: 'preview', customEndpoints: migratedEndpoints, autoLockMinutes: 60, nameResolverUrl: null, preseedWarming: false, developerMode: false, blockfrostProjectId: null, blockfrostProjectIds: {}, blockfrostUrls: {}, blockfrostUrl: null, cnightPolicyId: null, cnightAssetName: null });
     expect(await getNetworkConfig()).toEqual({ id: 'preview', ...migratedEndpoints });
   });
 
@@ -77,5 +83,58 @@ describe('extension settings', () => {
     await fakeBrowser.storage.local.set({settings: {network: 'devnet', customEndpoints}});
 
     expect(await getNetworkConfig()).toEqual({id: 'devnet', ...customEndpoints});
+  });
+
+  describe('Blockfrost-compatible API URL', () => {
+    const demeter = 'https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0';
+
+    it('stores a URL per Cardano network and trims trailing slashes', async () => {
+      const next = await updateSettings({ blockfrostUrls: { Preprod: ` ${demeter}/ ` } });
+
+      expect(next.blockfrostUrls).toEqual({ Preprod: demeter });
+    });
+
+    // A URL that cannot be parsed would make every Cardano read throw, so it
+    // must fall back to the default endpoint, not be kept.
+    it('drops URLs that are not http(s), and unknown networks', async () => {
+      const next = await updateSettings({
+        blockfrostUrls: {
+          Preprod: 'cardano-preprod.example/api/v0',
+          Preview: 'ftp://cardano-preview.example',
+          Mainnet: 'https://',
+          Sanchonet: demeter,
+        },
+      });
+
+      expect(next.blockfrostUrls).toEqual({});
+    });
+
+    it('uses the URL and project id of the network asked for', () => {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        blockfrostUrls: { Preprod: demeter },
+        blockfrostProjectIds: { Preprod: 'preprod-id', Preview: 'preview-id' },
+      };
+
+      expect(blockfrostEndpointFor(settings, 'Preprod')).toEqual({ url: demeter, projectId: 'preprod-id' });
+      // Preview has no URL of its own: null means the default endpoint, and the
+      // preprod URL must not leak across.
+      expect(blockfrostEndpointFor(settings, 'Preview')).toEqual({ url: null, projectId: 'preview-id' });
+    });
+
+    it('falls back to the legacy single URL and project id', () => {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        blockfrostUrl: 'https://legacy.example/api/v0',
+        blockfrostProjectId: 'legacy-id',
+        blockfrostUrls: { Preprod: demeter },
+      };
+
+      expect(blockfrostEndpointFor(settings, 'Preprod')).toEqual({ url: demeter, projectId: 'legacy-id' });
+      expect(blockfrostEndpointFor(settings, 'Mainnet')).toEqual({
+        url: 'https://legacy.example/api/v0',
+        projectId: 'legacy-id',
+      });
+    });
   });
 });

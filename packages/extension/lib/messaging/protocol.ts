@@ -183,11 +183,25 @@ export interface ExtensionSettings {
    */
   blockfrostProjectIds: Record<string, string>;
   /**
-   * Overrides for a redeployed cNIGHT token or a self-hosted Blockfrost. No UI:
-   * they exist so a contract redeploy does not need an extension release, and
-   * the defaults are right until one happens.
+   * Blockfrost-compatible API base URLs keyed by Cardano network, set under
+   * Settings → Cardano. An endpoint serves one network, like a project id, so
+   * the URL switches with the network too. Absent means blockfrost.io.
+   *
+   * The project id for the network is sent to this host as the `project_id`
+   * header. Some providers accept the key inside the hostname instead, so
+   * treat the URL like the id: never logged, never in diagnostics.
+   */
+  blockfrostUrls: Record<string, string>;
+  /**
+   * Legacy single URL, applied to every network that has no entry in
+   * `blockfrostUrls`. No UI.
    */
   blockfrostUrl: string | null;
+  /**
+   * Overrides for a redeployed cNIGHT token. No UI: they exist so a contract
+   * redeploy does not need an extension release, and the defaults are right
+   * until one happens.
+   */
   cnightPolicyId: string | null;
   cnightAssetName: string | null;
 }

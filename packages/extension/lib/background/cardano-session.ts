@@ -6,7 +6,7 @@ import { t } from '../i18n';
 import { cardanoNetworkFor, resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
 import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
 import { getSession, type Session } from './session';
-import { getSettings } from './settings';
+import { blockfrostEndpointFor, getSettings } from './settings';
 import { offscreen } from './offscreen-client';
 
 export interface CardanoContext {
@@ -47,15 +47,14 @@ export async function requireCardano(needsBlockfrost: boolean): Promise<CardanoC
   }
 
   const cardanoNetworkName = cardanoNetworkFor(session.network) ?? '';
-  const projectId =
-    settings.blockfrostProjectIds[cardanoNetworkName] ?? settings.blockfrostProjectId ?? undefined;
+  const { url: blockfrostUrl, projectId } = blockfrostEndpointFor(settings, cardanoNetworkName);
   if (needsBlockfrost && !projectId) throw new Error(t('cardano_errorNoBlockfrostKey'));
 
   // The Cardano network is derived from the Midnight one and cannot be set
   // independently — a mismatched pair registers on a chain the other side
   // never reads, and says nothing for twelve hours.
   const config = resolveCardanoNetwork(session.network, {
-    ...(settings.blockfrostUrl ? { blockfrostUrl: settings.blockfrostUrl } : {}),
+    ...(blockfrostUrl ? { blockfrostUrl } : {}),
     ...(projectId ? { blockfrostProjectId: projectId } : {}),
     ...(settings.cnightPolicyId ? { cnightPolicyId: settings.cnightPolicyId } : {}),
     ...(settings.cnightAssetName !== null ? { cnightAssetName: settings.cnightAssetName } : {}),

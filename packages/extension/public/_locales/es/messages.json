@@ -2305,5 +2305,14 @@
   },
   "cardano_registrationUnavailable": {
     "message": "No se pudo leer el registro de DUST."
+  },
+  "cardano_settingsBlockfrostUrlLabel": {
+    "message": "URL de la API de Blockfrost"
+  },
+  "cardano_settingsBlockfrostUrlFor": {
+    "message": "URL de la API de Blockfrost para $1"
+  },
+  "cardano_settingsBlockfrostUrlHint": {
+    "message": "Déjalo vacío para usar blockfrost.io. Sirve cualquier API compatible con Blockfrost. El ID de proyecto se envía a esta dirección."
   }
 }

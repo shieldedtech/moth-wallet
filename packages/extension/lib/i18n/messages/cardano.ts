@@ -176,5 +176,9 @@ export const cardano = {
   cardano_settingsBlockfrostHint:
     'Needed to read Cardano and submit cNIGHT transactions. Get one free at blockfrost.io.',
   cardano_settingsBlockfrostStored: 'Stored. Enter a new ID to replace it.',
+  cardano_settingsBlockfrostUrlLabel: 'Blockfrost API URL',
+  cardano_settingsBlockfrostUrlFor: 'Blockfrost API URL for $1',
+  cardano_settingsBlockfrostUrlHint:
+    'Leave empty to use blockfrost.io. Any Blockfrost-compatible API works. The project ID is sent to this address.',
   cardano_settingsSaved: 'Cardano settings saved',
 } as const;
