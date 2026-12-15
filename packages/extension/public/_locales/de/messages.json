@@ -2309,9 +2309,6 @@
   "dust_sourceWallet": {
     "message": "$1 in this wallet"
   },
-  "dust_sourceCardano": {
-    "message": "cNIGHT on Cardano"
-  },
   "dust_sourceOther": {
     "message": "Other sources"
   },
@@ -2321,25 +2318,34 @@
   "dust_sourceWalletNotRegistered": {
     "message": "$1 $2 not registered"
   },
-  "dust_sourceCardanoFrom": {
-    "message": "From $1 cNIGHT"
-  },
   "dust_sourceOtherSub": {
     "message": "cNIGHT on Cardano, or $1 in another wallet"
   },
-  "dust_sourceManagedOnCardano": {
-    "message": "Managed on Cardano"
-  },
   "dust_stopGeneratingWallet": {
     "message": "Stop generating from $1 in this wallet"
-  },
-  "dust_deregisterExternalNote": {
-    "message": "$1 generated for you elsewhere is not affected."
   },
   "dust_noteRegisterToAdd": {
     "message": "Register your $1 to add to the $2 generated for you elsewhere. $1 you receive afterwards joins in by itself."
   },
   "dust_noteExternalOnly": {
-    "message": "This $1 is generated for you from NIGHT held elsewhere. Paying fees uses some, then it refills."
+    "message": "This $1 is generated for you from cNIGHT on Cardano, or $2 in another wallet. Paying fees uses some, then it refills."
+  },
+  "dust_sourceIncludesCardano": {
+    "message": "Includes cNIGHT from your Cardano account"
+  },
+  "dust_sourceManageOnCardano": {
+    "message": "Manage on Cardano"
+  },
+  "dust_stopTitleWallet": {
+    "message": "Stop generating from $1 in this wallet?"
+  },
+  "dust_deregisterBodyWallet": {
+    "message": "This stops $2 generation from $1 in this wallet. The $2 you have stays and still pays fees, and $2 from other sources will continue to refill. You can register again anytime."
+  },
+  "dust_generationStoppedWallet": {
+    "message": "Generation from $1 in this wallet stopped"
+  },
+  "dust_deregisteredSubWallet": {
+    "message": "Your $1 is deregistered. $2 from other sources keeps refilling; register again anytime."
   }
 }

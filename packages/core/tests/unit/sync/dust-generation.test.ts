@@ -294,14 +294,14 @@ describe('dustGenerationSources', () => {
   it('credits the whole cap to the outside when no NIGHT in the wallet is registered', () => {
     expect(dustGenerationSources(summarize([], [coin(CNIGHT)]), OWN)).toEqual({
       wallet: {cap: 0n, held: OWN, registered: 0n},
-      external: {cap: cap(CNIGHT), backing: CNIGHT},
+      external: {cap: cap(CNIGHT)},
     });
   });
 
-  it('splits the cap and the backing NIGHT when both generate', () => {
+  it('splits the cap when both generate', () => {
     expect(dustGenerationSources(summarize([night(OWN)], [coin(CNIGHT), coin(OWN)]), OWN)).toEqual({
       wallet: {cap: cap(OWN), held: OWN, registered: OWN},
-      external: {cap: cap(CNIGHT), backing: CNIGHT},
+      external: {cap: cap(CNIGHT)},
     });
   });
 

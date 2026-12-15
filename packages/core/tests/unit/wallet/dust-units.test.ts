@@ -11,6 +11,14 @@ describe('DUST and NIGHT denominations are not interchangeable', () => {
     expect(formatDustBalance(1_000_000_000_000_000n)).toBe('1');
   });
 
+  // A DUST fraction has 15 places. Padding it to NIGHT's 6 moved the digits
+  // left: 0.05 DUST read as 0.5.
+  it('keeps the leading zeros of a DUST fraction', () => {
+    expect(formatDustBalance(50_000_000_000_000n)).toBe('0.05');
+    expect(formatDustBalance(500_050_000_000_000_000n)).toBe('500.05');
+    expect(formatDustBalance(1n)).toBe('0.000000000000001');
+  });
+
   it('formats one whole NIGHT as 1.000000', () => {
     expect(formatNight(1_000_000n)).toBe('1.000000');
   });

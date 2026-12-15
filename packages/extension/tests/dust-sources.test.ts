@@ -15,11 +15,11 @@ describe('dustSources', () => {
     const sources = dustSources(makeBalances({ limit: 500n * DUST, night: 37n * STAR, generatingNight: 100n * STAR }));
     expect(sources).toEqual({
       wallet: { cap: 0n, held: 37n * STAR, registered: 0n },
-      external: { cap: 500n * DUST, backing: 100n * STAR },
+      external: { cap: 500n * DUST },
     });
   });
 
-  it('splits the cap and the backing NIGHT when both generate', () => {
+  it('splits the cap when both generate', () => {
     const sources = dustSources(
       makeBalances({
         limit: 685n * DUST,
@@ -30,7 +30,7 @@ describe('dustSources', () => {
       }),
     );
     expect(sources?.wallet).toEqual({ cap: 185n * DUST, held: 37n * STAR, registered: 37n * STAR });
-    expect(sources?.external).toEqual({ cap: 500n * DUST, backing: 100n * STAR });
+    expect(sources?.external).toEqual({ cap: 500n * DUST });
   });
 
   it('has no wallet row when the wallet holds no NIGHT', () => {

@@ -20,8 +20,8 @@ const night = (stars: bigint): string => formatBalance(stars, NIGHT_DENOMINATION
 
 /**
  * One row per source, or none when all of the cap is the wallet's own.
- * `managedOnCardano` is true only when this account's own Cardano stake key made
- * the registration; any other outside source stays unnamed.
+ * `managedOnCardano` says this account's Cardano stake key generates to the
+ * wallet. Others can too, so the outside amount is never credited to it alone.
  */
 export function dustSourceRows(
   generation: DustGeneration | null,
@@ -32,10 +32,10 @@ export function dustSourceRows(
   if (!generation || !sources) return [];
   const rows: DustSourceRow[] = [
     {
-      label: managedOnCardano ? 'cNIGHT on Cardano' : 'Other sources',
+      label: 'Other sources',
       amount: `${formatDustBalance(sources.external.cap)} DUST`,
       status: managedOnCardano
-        ? `From ${night(sources.external.backing)} cNIGHT · managed on the Cardano screen`
+        ? 'Includes cNIGHT from your Cardano account · manage it on the Cardano screen'
         : 'cNIGHT on Cardano, or NIGHT in another wallet',
     },
   ];

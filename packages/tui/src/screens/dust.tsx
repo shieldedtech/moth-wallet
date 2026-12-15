@@ -62,16 +62,21 @@ export function Dust({
   onBack,
 }: DustProps) {
   const [mode, setMode] = useState<Mode>({ kind: 'action' });
-  const [managedOnCardano, setManagedOnCardano] = useState(false);
+  // Held with the address it was looked up for, so an answer for another
+  // wallet, or from before the outside source went away, is never shown.
+  const [cardanoLookup, setCardanoLookup] = useState<string | null>(null);
   const hasExternal = (generation?.externalLimit ?? 0n) > 0n;
+  const lookupKey = hasExternal && dustAddress ? dustAddress : null;
+  const managedOnCardano = lookupKey !== null && cardanoLookup === lookupKey;
 
   useEffect(() => {
-    if (!hasExternal) return;
+    setCardanoLookup(null);
+    if (!lookupKey) return;
     let live = true;
     // On failure the outside source stays unnamed rather than claimed as Cardano.
-    loadManagedOnCardano().then((managed) => { if (live) setManagedOnCardano(managed); }).catch(() => {});
+    loadManagedOnCardano().then((managed) => { if (live && managed) setCardanoLookup(lookupKey); }).catch(() => {});
     return () => { live = false; };
-  }, [hasExternal]);
+  }, [lookupKey]);
 
   const [actionIndex, setActionIndex] = useState(0);
   const [cursor, setCursor] = useState(0);

@@ -68,8 +68,8 @@ export interface DustGenerationInput {
 export interface DustGenerationSources {
   /** Null when the wallet holds no NIGHT and none of the cap is its own. */
   wallet: {cap: bigint; held: bigint; registered: bigint} | null;
-  /** `backing` is the NIGHT outside the wallet that generates `cap`. */
-  external: {cap: bigint; backing: bigint};
+  /** Every outside contributor together: the chain data cannot tell them apart. */
+  external: {cap: bigint};
 }
 
 /**
@@ -92,7 +92,7 @@ export function dustGenerationSources(generation: DustGeneration, heldNight: big
       heldNight > 0n || generation.walletLimit > 0n
         ? {cap: generation.walletLimit, held: heldNight, registered: generation.registeredNight}
         : null,
-    external: {cap: generation.externalLimit, backing: generation.designated - walletGeneratingNight(generation)},
+    external: {cap: generation.externalLimit},
   };
 }
 

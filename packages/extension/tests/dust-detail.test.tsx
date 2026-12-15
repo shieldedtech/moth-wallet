@@ -205,7 +205,7 @@ describe('DustDetail', () => {
     it('omits the wallet row when the wallet holds no NIGHT', () => {
       const html = render(makeBalances({ dust: 500n * DUST, limit: 500n * DUST, generatingNight: 100n * STAR }));
       expect(html).not.toContain('tNIGHT in this wallet');
-      expect(html).toContain('generated for you from NIGHT held elsewhere');
+      expect(html).toContain('generated for you from cNIGHT on Cardano, or tNIGHT in another wallet');
     });
   });
 

@@ -32,7 +32,9 @@ export function formatBalance(balance: bigint, denomination: bigint = NIGHT_DENO
 
   const wholeStr = value.toLocaleString('en-US');
   if (fractionalPart > 0n) {
-    const fractionalStr = fractionalPart.toString().padStart(6, '0').replace(/0+$/, '');
+    // One digit per power of ten in the denomination: 6 for NIGHT, 15 for DUST.
+    const width = denomination.toString().length - 1;
+    const fractionalStr = fractionalPart.toString().padStart(width, '0').replace(/0+$/, '');
     return `${wholeStr}.${fractionalStr}`;
   }
   return wholeStr;

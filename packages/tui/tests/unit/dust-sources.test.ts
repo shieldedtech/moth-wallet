@@ -37,11 +37,42 @@ describe('dustSourceRows', () => {
     ]);
   });
 
-  it('names Cardano when this account registered the cNIGHT', () => {
+  it('points at the Cardano screen when this account registered cNIGHT', () => {
     expect(dustSourceRows(externalOnly, 37n * STAR, true)[0]).toEqual({
-      label: 'cNIGHT on Cardano',
+      label: 'Other sources',
       amount: '500 DUST',
-      status: 'From 100 cNIGHT · managed on the Cardano screen',
+      status: 'Includes cNIGHT from your Cardano account · manage it on the Cardano screen',
+    });
+  });
+
+  // 100 cNIGHT from this account and 37 NIGHT in another Midnight wallet both
+  // generate here. Only 500 of the 685 DUST is Cardano's, and nothing tells the
+  // two apart, so the row must not credit the whole amount to cNIGHT.
+  it('does not credit a second outside contributor to Cardano', () => {
+    const two = generation({ limit: 685n * DUST, externalLimit: 685n * DUST, designated: 137n * STAR });
+    const [row] = dustSourceRows(two, 0n, true);
+    expect(row).toEqual({
+      label: 'Other sources',
+      amount: '685 DUST',
+      status: 'Includes cNIGHT from your Cardano account · manage it on the Cardano screen',
+    });
+    expect(row!.status).not.toContain('137');
+  });
+
+  // 0.01 NIGHT generates 0.05 DUST. Padded to six places it read as 0.5.
+  it('keeps the leading zeros of a fractional share', () => {
+    const small = generation({
+      limit: 500n * DUST + DUST / 20n,
+      walletLimit: DUST / 20n,
+      externalLimit: 500n * DUST,
+      designated: 100n * STAR + STAR / 100n,
+      registered: true,
+      registeredNight: STAR / 100n,
+    });
+    expect(dustSourceRows(small, STAR / 100n, false)[1]).toEqual({
+      label: 'NIGHT in this wallet',
+      amount: '0.05 DUST',
+      status: '0.01 NIGHT registered',
     });
   });
 

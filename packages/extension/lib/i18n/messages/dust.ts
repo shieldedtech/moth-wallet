@@ -132,17 +132,22 @@ export const dust = {
   // DUST can be generated to this wallet by NIGHT it does not hold: cNIGHT
   // registered on Cardano, or another wallet naming it as receiver.
   dust_sourceWallet: '$1 in this wallet',
-  dust_sourceCardano: 'cNIGHT on Cardano',
   dust_sourceOther: 'Other sources',
   dust_sourceWalletRegistered: '$1 $2 registered',
   dust_sourceWalletNotRegistered: '$1 $2 not registered',
-  dust_sourceCardanoFrom: 'From $1 cNIGHT',
   dust_sourceOtherSub: 'cNIGHT on Cardano, or $1 in another wallet',
-  dust_sourceManagedOnCardano: 'Managed on Cardano',
   dust_stopGeneratingWallet: 'Stop generating from $1 in this wallet',
-  dust_deregisterExternalNote: '$1 generated for you elsewhere is not affected.',
   dust_noteRegisterToAdd: 'Register your $1 to add to the $2 generated for you elsewhere. $1 you receive afterwards joins in by itself.',
-  dust_noteExternalOnly: 'This $1 is generated for you from NIGHT held elsewhere. Paying fees uses some, then it refills.',
+  dust_noteExternalOnly:
+    'This $1 is generated for you from cNIGHT on Cardano, or $2 in another wallet. Paying fees uses some, then it refills.',
+  dust_sourceIncludesCardano: 'Includes cNIGHT from your Cardano account',
+  dust_sourceManageOnCardano: 'Manage on Cardano',
+  dust_stopTitleWallet: 'Stop generating from $1 in this wallet?',
+  dust_deregisterBodyWallet:
+    'This stops $2 generation from $1 in this wallet. The $2 you have stays and still pays fees, and $2 from other sources will continue to refill. You can register again anytime.',
+  dust_generationStoppedWallet: 'Generation from $1 in this wallet stopped',
+  dust_deregisteredSubWallet:
+    'Your $1 is deregistered. $2 from other sources keeps refilling; register again anytime.',
   dust_addressRow: '$1 address',
   dust_addressCopied: 'Address copied',
   dust_addressCopy: 'Copy',

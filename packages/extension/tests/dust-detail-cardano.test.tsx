@@ -23,25 +23,40 @@ let root: Root;
 const text = () => container.textContent ?? '';
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === label);
 
-async function render(managedOnCardano: boolean, onOpenCardano = vi.fn()) {
+const OWN = `mn_dust_preprod1${'w'.repeat(50)}`;
+const noExternal = makeBalances({ dust: 0n, limit: 0n, night: 37n * STAR, externalLimit: 0n });
+
+/** What the next `dustCardanoSource` lookups answer; an Error makes one fail. */
+function lookups(...answers: Array<boolean | Error>) {
+  const queue = [...answers];
   sendMessage.mockImplementation(async (type: string) => {
-    if (type === 'dustCardanoSource') return { managedOnCardano };
-    return [];
+    if (type !== 'dustCardanoSource') return [];
+    const next = queue.length > 1 ? queue.shift()! : queue[0]!;
+    if (next instanceof Error) throw next;
+    return { managedOnCardano: next };
   });
+}
+
+async function show(balances = externalOnly, ownDustAddress = OWN, onOpenCardano = vi.fn()) {
   await act(async () =>
     root.render(
       <DustDetail
-        balances={externalOnly}
+        balances={balances}
         txStage={null}
         proverType="server"
         network="preprod"
-        ownDustAddress={`mn_dust_preprod1${'w'.repeat(50)}`}
+        ownDustAddress={ownDustAddress}
         onBack={() => {}}
         onOpenCardano={onOpenCardano}
       />,
     ),
   );
   return onOpenCardano;
+}
+
+async function render(managedOnCardano: boolean) {
+  lookups(managedOnCardano);
+  return show();
 }
 
 describe('DustDetail outside source', () => {
@@ -57,13 +72,25 @@ describe('DustDetail outside source', () => {
     container.remove();
   });
 
-  it('names Cardano and links to it when this account registered the cNIGHT', async () => {
+  it('links to the Cardano screen when this account registered cNIGHT', async () => {
     const onOpenCardano = await render(true);
 
-    expect(text()).toContain('cNIGHT on Cardano');
-    expect(text()).toContain('From 100 cNIGHT');
-    await act(async () => button('Managed on Cardano')!.click());
+    expect(text()).toContain('Includes cNIGHT from your Cardano account');
+    await act(async () => button('Manage on Cardano')!.click());
     expect(onOpenCardano).toHaveBeenCalledOnce();
+  });
+
+  // 100 cNIGHT from this account and 37 NIGHT in another Midnight wallet both
+  // generate here. Nothing tells the two apart, so the 685 stays under "Other
+  // sources" and no NIGHT figure is credited to Cardano.
+  it('does not credit a second outside contributor to Cardano', async () => {
+    lookups(true);
+    await show(makeBalances({ dust: 685n * DUST, limit: 685n * DUST, night: 0n, generatingNight: 137n * STAR }));
+
+    expect(text()).toContain('Other sources');
+    expect(text()).toContain('685');
+    expect(text()).not.toContain('137');
+    expect(button('Manage on Cardano')).toBeDefined();
   });
 
   // Another stake key, or another Midnight wallet, can generate to this address;
@@ -72,7 +99,56 @@ describe('DustDetail outside source', () => {
     await render(false);
 
     expect(text()).toContain('Other sources');
-    expect(text()).not.toContain('From 100 cNIGHT');
-    expect(button('Managed on Cardano')).toBeUndefined();
+    expect(text()).toContain('cNIGHT on Cardano, or tNIGHT in another wallet');
+    expect(button('Manage on Cardano')).toBeUndefined();
+  });
+
+  it('drops the link when the outside source goes and the next lookup fails', async () => {
+    lookups(true, new Error('indexer unreachable'));
+    await show();
+    expect(button('Manage on Cardano')).toBeDefined();
+
+    await show(noExternal);
+    expect(button('Manage on Cardano')).toBeUndefined();
+
+    await show();
+    expect(text()).toContain('Other sources');
+    expect(button('Manage on Cardano')).toBeUndefined();
+  });
+
+  // Stopping deregisters the wallet's own NIGHT only. Saying the balance "won't
+  // refill", or that generation stopped, is wrong while another source runs.
+  it('scopes the stop dialog and its result to NIGHT in the wallet', async () => {
+    lookups(false);
+    const both = makeBalances({
+      dust: 600n * DUST,
+      limit: 685n * DUST,
+      night: 37n * STAR,
+      registered: true,
+      generatingNight: 137n * STAR,
+      externalLimit: 500n * DUST,
+    });
+    await show(both);
+    const page = () => document.body.textContent ?? '';
+    const press = (label: string) =>
+      act(async () => [...document.body.querySelectorAll('button')].find((b) => b.textContent === label)!.click());
+
+    await press('Stop generating from tNIGHT in this wallet');
+    expect(page()).toContain('Stop generating from tNIGHT in this wallet?');
+    expect(page()).toContain('tDUST from other sources will continue to refill');
+    expect(page()).not.toContain("won't refill");
+
+    await press('Stop');
+    expect(page()).toContain('Generation from tNIGHT in this wallet stopped');
+    expect(page()).toContain('tDUST from other sources keeps refilling');
+  });
+
+  it('does not carry the answer over to another wallet', async () => {
+    lookups(true, false);
+    await show();
+    expect(button('Manage on Cardano')).toBeDefined();
+
+    await show(externalOnly, `mn_dust_preprod1${'q'.repeat(50)}`);
+    expect(button('Manage on Cardano')).toBeUndefined();
   });
 });
