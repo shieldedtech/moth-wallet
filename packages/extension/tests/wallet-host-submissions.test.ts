@@ -207,7 +207,9 @@ describe('wallet-host submission records', () => {
 
       await expect(host.registerDust(SEED, WALLET, NETWORK)).resolves.toEqual({ txHash: HASH });
 
-      expect(atSubmit).toEqual([expect.objectContaining({ hash: HASH, transactionHash: HASH, kind: 'dust' })]);
+      expect(atSubmit).toEqual([
+        expect.objectContaining({ hash: HASH, transactionHash: HASH, kind: 'dust', dustAction: 'register' }),
+      ]);
     });
 
     it('keeps a registration the node refused in the feed', async () => {
@@ -242,7 +244,7 @@ describe('wallet-host submission records', () => {
 
       await expect(host.deregisterDust(SEED, WALLET, NETWORK)).resolves.toEqual({ txHash: HASH });
 
-      expect(atSubmit).toEqual([expect.objectContaining({ hash: HASH, kind: 'dust' })]);
+      expect(atSubmit).toEqual([expect.objectContaining({ hash: HASH, kind: 'dust', dustAction: 'deregister' })]);
     });
 
     it('leaves a registration that cannot pay its fee yet out of the feed', async () => {

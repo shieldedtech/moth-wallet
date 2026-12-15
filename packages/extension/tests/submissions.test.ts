@@ -215,6 +215,16 @@ describe('mergeSubmissions', () => {
     expect(entries[0]).toMatchObject({ kind: 'dust', outputs: 0 });
   });
 
+  it('says which DUST change a record was, on a pending row and on history\'s own entry', () => {
+    const deregistration = submission({ kind: 'dust', dustAction: 'deregister', to: undefined, amount: undefined });
+
+    const alone = mergeSubmissions([], [deregistration], NOW);
+    const matched = mergeSubmissions([bare({ pending: true })], [deregistration], NOW);
+
+    expect(alone.entries[0]).toMatchObject({ kind: 'dust', pending: true, dustAction: 'deregister' });
+    expect(matched.entries[0]).toMatchObject({ kind: 'dust', pending: true, dustAction: 'deregister' });
+  });
+
   it('never turns a DUST registration into a send', () => {
     const { entries } = mergeSubmissions([bare({ pending: true })], [submission({ kind: 'dust', outputs: undefined })], NOW);
 

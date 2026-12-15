@@ -19,6 +19,8 @@ export interface SubmittedTx {
   /** Epoch ms at submission. */
   submittedAt: number;
   kind: 'send' | 'dust';
+  /** For a `dust` record: whether it registered NIGHT for DUST generation or deregistered it. */
+  dustAction?: 'register' | 'deregister';
   to?: string;
   tokenType?: string;
   tokenKind?: 'shielded' | 'unshielded';
@@ -189,6 +191,7 @@ function toPendingEntry(tx: SubmittedTx): ActivityEntry {
     fees: null,
     pending: true,
     outputs: tx.outputs,
+    ...(tx.dustAction ? { dustAction: tx.dustAction } : {}),
   };
 }
 
@@ -232,6 +235,7 @@ export function mergeSubmissions(
       // sinks timestamp-less entries below the whole feed. For our own
       // submissions the recorded submit time is a faithful stand-in.
       if (!applied.timestamp) applied.timestamp = new Date(tx.submittedAt);
+      if (tx.dustAction) applied.dustAction = tx.dustAction;
       carrySendShape(applied, tx);
       graftSendDelta(applied, tx);
     } else if (now - tx.submittedAt < SUBMISSION_PENDING_TTL_MS) {

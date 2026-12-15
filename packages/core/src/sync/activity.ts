@@ -69,6 +69,8 @@ export interface ActivityEntry {
    *  external unshielded created UTxOs; shielded recipients are unknowable
    *  (their notes can't be decrypted), so a shielded-only batch reads 0. */
   outputs?: number;
+  /** Which change to DUST generation this was, known only from the wallet's own record of submitting it. */
+  dustAction?: 'register' | 'deregister';
 }
 
 function addDelta(

@@ -146,6 +146,9 @@
   "activity_dustRegistration": {
     "message": "$1-Registrierung"
   },
+  "activity_dustDeregistration": {
+    "message": "$1-Abmeldung"
+  },
   "activity_pending": {
     "message": "Ausstehend"
   },

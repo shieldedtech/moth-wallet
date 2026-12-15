@@ -25,6 +25,7 @@ export const activity = {
   activity_swappedTokens: 'Swapped tokens',
   activity_networkFeePaid: 'Network fee paid',
   activity_dustRegistration: '$1 registration',
+  activity_dustDeregistration: '$1 deregistration',
   activity_pending: 'Pending',
   activity_failed: 'Failed',
   activity_subPending: '$1 · Pending',

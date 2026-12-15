@@ -911,9 +911,9 @@ function rememberPrepared(
   }
 }
 
-/** The feed record for a DUST registration or deregistration. */
-function dustSubmission(hash: string): SubmittedTx {
-  return { hash, transactionHash: hash, submittedAt: Date.now(), kind: 'dust' };
+/** The feed record for a DUST registration or deregistration; history's entry cannot tell the two apart. */
+function dustSubmission(dustAction: NonNullable<SubmittedTx['dustAction']>): (hash: string) => SubmittedTx {
+  return (hash) => ({ hash, transactionHash: hash, submittedAt: Date.now(), kind: 'dust', dustAction });
 }
 
 export function sendTokens(
@@ -1000,7 +1000,7 @@ export async function registerDust(
       if (finalized) {
         emit('os/eventTxStage', 'submitting');
         // Recorded before it is sent, so a refusal by the node still has a row in the feed.
-        txHash = await submitRecorded(wallet, network, walletName, finalized, dustSubmission, () =>
+        txHash = await submitRecorded(wallet, network, walletName, finalized, dustSubmission('register'), () =>
           submitFinalizedTransaction(wallet.facade, finalized));
       }
       dustSpendHealthTracker(network.id, walletName).recordSuccess();
@@ -1046,7 +1046,7 @@ export async function deregisterDust(
         (stage) => emit('os/eventTxStage', stage),
       );
       emit('os/eventTxStage', 'submitting');
-      return submitRecorded(wallet, network, walletName, finalized, dustSubmission, () =>
+      return submitRecorded(wallet, network, walletName, finalized, dustSubmission('deregister'), () =>
         submitFinalizedTransaction(wallet.facade, finalized));
     });
     return { txHash };

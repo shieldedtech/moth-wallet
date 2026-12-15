@@ -146,6 +146,9 @@
   "activity_dustRegistration": {
     "message": "Registro de $1"
   },
+  "activity_dustDeregistration": {
+    "message": "Baja de $1"
+  },
   "activity_pending": {
     "message": "Pendiente"
   },
