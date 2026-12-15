@@ -44,6 +44,9 @@ export interface DustCoinSnapshot {
   maxCap: bigint;
   /** Set once the backing NIGHT UTXO was spent: the coin only decays from then on. */
   dtime: Date | null;
+  /** DUST the coin holds now. At `maxCap` the coin generates nothing more.
+   *  Omitted when unknown, which reads as still filling. */
+  generatedNow?: bigint;
 }
 
 export interface DustGenerationParams {
@@ -146,8 +149,16 @@ export function summarizeDustGeneration({
   // Time for the meter to read full, taken from the meter itself: every
   // registered STAR generates at the same rate, so what is left to wait is the
   // fraction of the climb still ahead.
+  //
+  // A coin already at its cap generates nothing, so only the rest of the
+  // capacity is climbing. Counting it too told a wallet with one full coin and
+  // one new one to wait a fraction of the time the new coin needs.
   const remaining = limit > balance ? limit - balance : 0n;
-  const secondsLeft = limit > 0n ? (remaining * params.timeToCapSeconds + limit - 1n) / limit : null;
+  const fullCap = sum(
+    generating.filter((c) => c.generatedNow !== undefined && c.generatedNow >= c.maxCap).map((c) => c.maxCap),
+  );
+  const filling = limit > fullCap ? limit - fullCap : limit;
+  const secondsLeft = limit > 0n ? (remaining * params.timeToCapSeconds + filling - 1n) / filling : null;
 
   return {
     balance,

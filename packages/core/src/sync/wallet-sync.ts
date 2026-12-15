@@ -1165,6 +1165,7 @@ export function extractBalancesPartial(
     const dustCoins = [...state.dust.availableCoins, ...state.dust.pendingCoins].map((c) => ({
       maxCap: c.maxCap,
       dtime: c.dtime ?? null,
+      generatedNow: c.generatedNow,
     }));
     dustGeneration = summarizeDustGeneration({
       balance: dust,
