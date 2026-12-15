@@ -35,6 +35,9 @@ let lastRelayState: RelayState | null = null;
 let currentKey: string | null = null;
 // Endpoints of the start that set currentKey: an endpoint change keeps the key, so the key alone would swallow the restart.
 let currentNetwork: NetworkConfig | null = null;
+// The start still in flight for currentKey. Another caller for the same target shares
+// its outcome: returning early would report a sync that may yet fail, with no retry.
+let pendingStart: Promise<void> | null = null;
 // Operations (panel sends, dApp connector builds/submits) currently in flight.
 let opsInFlight = 0;
 // The transaction stage in progress, stamped when it began: replayed to each new port
@@ -116,7 +119,10 @@ export async function clearSnapshot(): Promise<void> {
 /** Start (or resume) sync for the unlocked wallet in the offscreen document. */
 export async function startSync(session: Session, network: NetworkConfig): Promise<void> {
   const key = `${network.id}/${session.walletName}`;
-  if (currentKey === key && currentNetwork !== null && sameEndpoints(currentNetwork, network)) return;
+  if (currentKey === key && currentNetwork !== null && sameEndpoints(currentNetwork, network)) {
+    if (pendingStart !== null) await pendingStart;
+    return;
+  }
   // Switching accounts/network: drop the previous account's cached snapshot
   // (and reset the panels) so its balances, coins and progress can't be shown
   // under the newly-selected account until the new sync emits its first update.
@@ -135,6 +141,17 @@ export async function startSync(session: Session, network: NetworkConfig): Promi
   syncHoldSince = null;
   currentKey = key;
   currentNetwork = network;
+  const attempt = ensureEngine(session, network, key);
+  pendingStart = attempt;
+  try {
+    await attempt;
+  } finally {
+    // A later start may already have replaced this one.
+    if (pendingStart === attempt) pendingStart = null;
+  }
+}
+
+async function ensureEngine(session: Session, network: NetworkConfig, key: string): Promise<void> {
   try {
     await offscreen.syncEnsure({ seedHex: session.seedHex, walletName: session.walletName, network });
   } catch (error) {
@@ -343,17 +360,20 @@ async function sessionThatKeepsSyncing(): Promise<Session | null> {
 
 // An idle wallet exits unless it keeps syncing, in which case a service worker that
 // restarted re-attaches so balance snapshots keep being saved. Exiting is the fallback,
-// a failed re-attach included: with no window open, nothing would retry it.
+// a start that fails included: with no window open, nothing would retry it.
 async function settleIdle(): Promise<void> {
   const session = await sessionThatKeepsSyncing().catch(() => null);
   if (!idle()) return;
   if (!session) return teardown();
-  if (currentKey !== null) return;
   try {
-    await startSync(session, await getNetworkConfig());
+    if (currentKey === null) await startSync(session, await getNetworkConfig());
+    else await pendingStart;
   } catch {
-    void recordTiming('sync', 'idle: could not re-attach to the background sync, exiting');
-    if (idle()) await teardown();
+    // No longer idle: a panel that opened shared the start and has its failure, and
+    // this check runs again when the activity ends.
+    if (!idle()) return;
+    void recordTiming('sync', 'idle: the background sync failed to start, exiting');
+    await teardown();
   }
 }
 

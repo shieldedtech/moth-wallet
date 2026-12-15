@@ -346,7 +346,7 @@ describe('sync-service teardown', () => {
       await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
 
       expect(syncEnsure).toHaveBeenCalledTimes(1);
-      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('re-attach'));
+      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('failed to start'));
       expect(syncStop).toHaveBeenCalledTimes(1);
       expect(close).toHaveBeenCalledTimes(1);
     });
@@ -362,8 +362,9 @@ describe('sync-service teardown', () => {
       expect(close).toHaveBeenCalledTimes(1);
     });
 
-    // A panel that opened during the failed attempt owns the next start.
-    it('leaves the document alone when a window opened during a failed re-attach', async () => {
+    // A panel that opens during the re-attach shares it. An early return told the panel
+    // its sync had started, so the failure reached nobody and nothing retried it.
+    it('gives a panel that opened during a failed re-attach the failure, and keeps its document', async () => {
       let failEnsure: (error: Error) => void = () => {};
       syncEnsure.mockReturnValue(new Promise<void>((_, reject) => (failEnsure = reject)));
       vi.useFakeTimers();
@@ -371,11 +372,40 @@ describe('sync-service teardown', () => {
       await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
 
       sync.addPort(fakePort().port);
+      const panelStart = sync.startSync(session as never, { id: 'preprod' } as never);
+      const panelFails = expect(panelStart).rejects.toThrow('did not become ready');
       failEnsure(new Error('Offscreen document did not become ready'));
+      await panelFails;
       await vi.advanceTimersByTimeAsync(0);
 
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).not.toHaveBeenCalledWith('sync', expect.stringContaining('exiting'));
       expect(syncStop).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
+    });
+
+    // The reverse order: the panel's own start is still in flight when the panel
+    // closes, so the idle check waits it out instead of taking it for a running sync.
+    it('exits when a start still in flight at the idle check fails with no window open', async () => {
+      let failEnsure: (error: Error) => void = () => {};
+      syncEnsure.mockReturnValue(new Promise<void>((_, reject) => (failEnsure = reject)));
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      const panelStart = sync.startSync(session as never, { id: 'preprod' } as never);
+      const panelFails = expect(panelStart).rejects.toThrow('did not become ready');
+      disconnect();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+      expect(close).not.toHaveBeenCalled();
+
+      failEnsure(new Error('Offscreen document did not become ready'));
+      await panelFails;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('failed to start'));
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
     });
 
     it('does not re-ensure a sync this worker already started', async () => {
@@ -799,5 +829,87 @@ describe('startSync after an endpoint change', () => {
     await sync.startSync(session, { ...after } as never);
 
     expect(syncEnsure).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A second caller used to return at once while the first start was still in flight,
+// as if the sync had started, so its failure reached nobody and nothing retried it.
+describe('startSync with a start already in flight', () => {
+  const session = { seedHex: 'ab'.repeat(32), walletName: 'Account-1' } as never;
+  const network = { id: 'preprod' };
+  const NOT_READY = 'Offscreen document did not become ready';
+  let sync: typeof import('../lib/background/sync-service');
+  let ensure: { resolve: () => void; reject: (error: Error) => void };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    exists.mockReset().mockResolvedValue(true);
+    syncStop.mockReset().mockResolvedValue(undefined);
+    close.mockReset().mockResolvedValue(undefined);
+    hasPendingApproval.mockReset().mockReturnValue(false);
+    // The first ensure stays pending until the test settles it; later ones succeed.
+    syncEnsure.mockReset().mockResolvedValue(undefined);
+    syncEnsure.mockReturnValueOnce(new Promise<void>((resolve, reject) => (ensure = { resolve, reject })));
+    sync = await import('../lib/background/sync-service');
+  });
+
+  /** Starts a sync and returns once its ensure is in flight. */
+  async function startInFlight(): Promise<{ done: Promise<void> }> {
+    const done = sync.startSync(session, network as never);
+    await vi.waitFor(() => expect(syncEnsure).toHaveBeenCalledTimes(1));
+    return { done };
+  }
+
+  it('gives a second caller for the same target the failure of the first', async () => {
+    const first = await startInFlight();
+    const second = sync.startSync(session, { ...network } as never);
+    const firstFails = expect(first.done).rejects.toThrow(NOT_READY);
+    const secondFails = expect(second).rejects.toThrow(NOT_READY);
+
+    ensure.reject(new Error(NOT_READY));
+
+    await firstFails;
+    await secondFails;
+    expect(syncEnsure).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a second caller waiting until the first start has succeeded', async () => {
+    const first = await startInFlight();
+    let secondSettled = false;
+    const second = sync.startSync(session, { ...network } as never).then(() => {
+      secondSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(secondSettled).toBe(false);
+
+    ensure.resolve();
+
+    await first.done;
+    await second;
+    expect(syncEnsure).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts afresh when a caller retries after the shared failure', async () => {
+    const first = await startInFlight();
+    const firstFails = expect(first.done).rejects.toThrow(NOT_READY);
+    ensure.reject(new Error(NOT_READY));
+    await firstFails;
+
+    await sync.startSync(session, network as never);
+
+    expect(syncEnsure).toHaveBeenCalledTimes(2);
+  });
+
+  // A stop abandons the start in flight, so the restart that follows must not share it.
+  it('does not share a start that was stopped', async () => {
+    const first = await startInFlight();
+    const firstFails = expect(first.done).rejects.toThrow('closed');
+    await sync.stopSync();
+
+    await sync.startSync(session, network as never);
+
+    expect(syncEnsure).toHaveBeenCalledTimes(2);
+    ensure.reject(new Error('message channel closed'));
+    await firstFails;
   });
 });
