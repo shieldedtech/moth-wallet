@@ -33,7 +33,9 @@ export function NoteCard({
       <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-full', styles.circle)}>
         <Icon size={14} strokeWidth={2} />
       </span>
-      <p className="m-0 text-[13px] leading-[1.4]">{children}</p>
+      {/* min-w-0 lets the flex child shrink; without the wrap rule an address
+          or hash in the message runs past the card. */}
+      <p className="m-0 min-w-0 text-[13px] leading-[1.4] [overflow-wrap:anywhere]">{children}</p>
     </div>
   );
 }
