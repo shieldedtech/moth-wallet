@@ -1,6 +1,10 @@
 import { CardanoCommand, cardanoFlags } from '../../cardano-command.js';
 import { getPassphrase } from '../../adapters/passphrase.js';
+import { formatDustBalance } from '@shieldedtech/moth-wallet';
 import { formatCnight, readCardanoDustStatus } from '@shieldedtech/moth-wallet/cardano';
+
+/** The indexer reports generation in SPECK/second; a day is the horizon people plan in. */
+const SECONDS_PER_DAY = 86_400n;
 
 export default class CardanoStatus extends CardanoCommand {
   static override description = 'Show cNIGHT holdings and DUST designation status';
@@ -57,9 +61,19 @@ export default class CardanoStatus extends CardanoCommand {
       registrationUtxo: status.registrationUtxo
         ? `${status.registrationUtxo.txHash}#${status.registrationUtxo.outputIndex}`
         : null,
-      // Null while the Midnight side has not yet observed the Cardano
-      // registration. That is the normal state for the first few minutes.
-      dustGeneration: status.generation,
+      // Scalars instead of the indexer's generation object, which text output
+      // rendered as "[object Object]". Null while the Midnight side has not
+      // yet observed the Cardano registration — normal for the first few
+      // minutes.
+      dustCurrent: status.generation
+        ? `${formatDustBalance(BigInt(status.generation.currentCapacity))} DUST`
+        : null,
+      dustMax: status.generation
+        ? `${formatDustBalance(BigInt(status.generation.maxCapacity))} DUST`
+        : null,
+      dustRatePerDay: status.generation
+        ? `${formatDustBalance(BigInt(status.generation.generationRate) * SECONDS_PER_DAY)} DUST/day`
+        : null,
       mappingValidator: status.mappingValidatorAddress,
     });
   }
