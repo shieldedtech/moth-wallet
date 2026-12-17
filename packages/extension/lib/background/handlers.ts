@@ -292,6 +292,16 @@ export async function ownDustAddressBytes(session: Session): Promise<string> {
   }
 }
 
+/** Whether the active Cardano account's stake key generates to this wallet's DUST address. */
+export async function dustManagedOnCardano(context: CardanoContext | null): Promise<boolean> {
+  const ownDust = context?.session.addresses?.dust?.bech32m?.[context.session.network] ?? '';
+  if (!context || !ownDust) return false;
+  const { mnemonic, config, accountIndex } = context;
+  const { rewardAddress } = await offscreen.cardanoAddresses({ mnemonic, config, accountIndex });
+  const network = await getNetworkConfig();
+  return new IndexerClient(network.indexerUrl).stakeKeyGeneratesTo(rewardAddress, ownDust);
+}
+
 export async function resyncFromScratch(): Promise<void> {
   const session = await getSession();
   if (!session) throw new Error('Wallet is locked');
@@ -411,6 +421,13 @@ export function registerHandlers(): void {
     const network = await getNetworkConfig();
     return offscreen.nightCoins({ seedHex: session.seedHex, walletName: session.walletName, network });
   });
+
+  // DUST generated to this wallet from outside may come from cNIGHT on Cardano or
+  // from another Midnight wallet. Only a registration by this account's own stake
+  // key is one the Cardano screen can manage.
+  onMessage('dustCardanoSource', async () => ({
+    managedOnCardano: await dustManagedOnCardano(await requireCardano(false).catch(() => null)),
+  }));
 
   onMessage('debugTimingsClear', async () => {
     await clearTimings();

@@ -15,6 +15,7 @@ export function makeBalances({
   registered = false,
   registeredNight,
   generatingNight,
+  externalLimit,
   newestRegisteredAt = null,
   dustSynced = true,
   fillTime = new Date(0),
@@ -32,6 +33,10 @@ export function makeBalances({
   /** NIGHT (raw STAR) with live generation records (designated). Defaults like
    *  registeredNight. */
   generatingNight?: bigint;
+  /** Share of `limit` generated to the wallet from elsewhere. Defaults to the
+   *  whole cap when nothing is registered and none of it otherwise, as core
+   *  reports it. */
+  externalLimit?: bigint;
   /** Creation time of the newest registered NIGHT UTXO. */
   newestRegisteredAt?: Date | null;
   dustSynced?: boolean;
@@ -50,8 +55,8 @@ export function makeBalances({
       numUtxos: limit > 0n ? 1 : 0,
       registered,
       registeredNight: registeredNight ?? (registered ? night : 0n),
-      walletLimit: registered ? limit : 0n,
-      externalLimit: registered ? 0n : limit,
+      walletLimit: limit - (externalLimit ?? (registered ? 0n : limit)),
+      externalLimit: externalLimit ?? (registered ? 0n : limit),
       newestRegisteredAt,
     },
     syncProgress: {

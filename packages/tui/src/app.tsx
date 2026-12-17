@@ -13,6 +13,7 @@ import {
   clearSyncCache,
   clearShieldedSyncCache,
   NIGHT_TOKEN_ID,
+  IndexerClient,
   DustRegistrationNotYetError,
   type SendRequest,
 } from '@shieldedtech/moth-wallet';
@@ -599,6 +600,21 @@ export function App({ networkId: networkIdProp }: AppProps) {
             // reach strict completion.
             synced={balance.syncProgress?.unshieldedSynced ?? balance.synced}
             syncStatus={balance.syncStatus}
+            generation={balance.dustGeneration}
+            heldNight={balance.unshieldedBalances[NIGHT_TOKEN_ID] ?? 0n}
+            loadManagedOnCardano={async () => {
+              const secret = wallet.getActiveCardano();
+              const dust = addrs?.dust;
+              if (!cardanoConfig || !secret || !dust) return false;
+              if (!secret.mnemonic && secret.importedPhrases.size === 0) return false;
+              const { resolveActiveCardanoKey } = await import('@shieldedtech/moth-wallet/cardano/accounts');
+              const { deriveCardanoAddresses } = await import('@shieldedtech/moth-wallet/cardano');
+              const { mnemonic, accountIndex } = await resolveActiveCardanoKey(
+                storage, wallet.activeWallet?.name ?? '', secret.mnemonic, secret.importedPhrases,
+              );
+              const { rewardAddress } = await deriveCardanoAddresses(mnemonic, cardanoConfig, accountIndex);
+              return new IndexerClient(networkConfig.indexerUrl).stakeKeyGeneratesTo(rewardAddress, dust);
+            }}
             loadUtxos={async () => {
               const facade = balance.getFacade();
               if (!facade) throw new Error('Wallet not synced — wait for sync to complete');

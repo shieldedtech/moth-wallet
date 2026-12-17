@@ -27,7 +27,8 @@ The English catalog (`messages/`) is the source of truth. Shipped locales live i
   - `dust_noteRegisteredHold`, `dust_noteRegisterPrompt`, `dust_noteUnregisteredSome`,
     `dust_noteNotGenerating` — DUST-generation advisories
   - `dust_generateBodyReceiver`, `dust_deregisterBody`, `dust_deregisteredSub`,
-    `dust_deregisterFailureSub`, `dust_generationStopped`, `dust_fromYourNightGenerating`
+    `dust_deregisterFailureSub`, `dust_generationStopped`, `dust_deregisterBodyWallet`,
+    `dust_deregisteredSubWallet`, `dust_generationStoppedWallet`, `dust_stopTitleWallet`, `dust_fromYourNightGenerating`
     — DUST register/deregister consequences
   - `dust_receiverHint`, `dust_receiverInvalid`, `dust_addressLabel` — where funds go / address validity
   - `addressBook_detected`, `addressBook_notMidnight`, `addressBook_autoRecognized` — address validity

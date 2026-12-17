@@ -213,6 +213,7 @@ export function App() {
           network={session.status.network}
           ownDustAddress={session.status.addresses?.dust?.bech32m?.[session.status.network] ?? ''}
           onBack={shared.back}
+          onOpenCardano={() => setScreen('cardano')}
         />
       )}
       {screen === 'cardano' && <Cardano network={session.status.network} onBack={shared.back} />}
