@@ -1,0 +1,17 @@
+# osv-scanner reads the config beside each lockfile, so this one covers
+# Cargo.lock here only.
+
+# Midnight's ZK crates publish the Apache-2.0 text through `license-file` with no
+# SPDX `license` field, so deps.dev cannot classify them. Checked against the
+# LICENSE in midnight-circuits 6.3.0 and 7.3.0 and midnight-zk-stdlib 1.3.0 and 2.4.0.
+[[PackageOverrides]]
+name = "midnight-circuits"
+ecosystem = "crates.io"
+license.override = ["Apache-2.0"]
+reason = "The published crate ships the Apache-2.0 text via license-file; its Cargo.toml has no SPDX license field."
+
+[[PackageOverrides]]
+name = "midnight-zk-stdlib"
+ecosystem = "crates.io"
+license.override = ["Apache-2.0"]
+reason = "The published crate ships the Apache-2.0 text via license-file; its Cargo.toml has no SPDX license field."

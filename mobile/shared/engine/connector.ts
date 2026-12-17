@@ -4,12 +4,19 @@
 // The origin is supplied by Swift from the requesting frame's security origin, never by the page.
 import type { ConnectionStatus, Configuration, DesiredInput, DesiredOutput, ErrorCode } from '@midnightntwrk/dapp-connector-api';
 import type { APIError } from '@midnightntwrk/dapp-connector-api';
-import { connectorError, describeErrorFields } from 'moth-ext/connector/errors';
+import { CIP30_CODES, asCip30Error, connectorError, describeCip30Error, describeErrorFields } from 'moth-ext/connector/errors';
 import { encodeBigintJson, decodeBigintJson } from 'moth-ext/messaging/bigint-json';
 import { isProtocolKeyLocation } from 'moth-ext/connector/constants';
-import type { ProvingKeyMaterialDTO, SwapInputDTO, TransferRequestDTO, TxSummaryDTO } from 'moth-ext/offscreen/messaging';
+import type {
+  ProvingKeyMaterialDTO,
+  ProvingKeyMaterialRefDTO,
+  SwapInputDTO,
+  TransferRequestDTO,
+  TxSummaryDTO,
+} from 'moth-ext/offscreen/messaging';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
-import { addressOn, call, emit, networkConfig, sessions, type Session } from './host';
+import { addressOn, call, emit, networkConfig, publicNodeUrl, sessions, type Session } from './host';
+import { cardanoContext } from './cardano';
 
 // --- Grants ------------------------------------------------------------------------
 
@@ -38,6 +45,8 @@ const isAllowed = (origin: string, networkId: string) => loadGrants()[origin]?.n
 // --- Active wallet -----------------------------------------------------------------------
 
 let active: { name: string; network: string } | null = null;
+/** The Blockfrost project for the active account's Cardano network; CIP-30 chain reads need it. */
+let blockfrostProjectId: string | null = null;
 
 function requireSession(): { session: Session; name: string; network: string } {
   const session = active && sessions.get(active.name);
@@ -84,16 +93,25 @@ function assertBytes(value: unknown, label: string): Uint8Array {
   return value;
 }
 
-function assertKeyMaterial(value: unknown, keyLocation: string): ProvingKeyMaterialDTO | null {
+function assertSha256(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw connectorError('InvalidRequest', `${label} must be a lowercase hex SHA-256`);
+  }
+  return value;
+}
+
+function assertKeyMaterial(value: unknown, keyLocation: string): ProvingKeyMaterialDTO | ProvingKeyMaterialRefDTO | null {
   // The wallet supplies the ledger's own circuits; a dApp sends the keys of its contract's.
   if (value === null && isProtocolKeyLocation(keyLocation)) return null;
   if (!value || typeof value !== 'object') throw connectorError('InvalidRequest', 'Proving key material is required');
-  const material = value as Partial<ProvingKeyMaterialDTO>;
-  return {
-    zkir: assertBytes(material.zkir, 'ZKIR'),
-    proverKey: assertBytes(material.proverKey, 'Prover key'),
-    verifierKey: assertBytes(material.verifierKey, 'Verifier key'),
-  };
+  const material = value as Partial<ProvingKeyMaterialDTO & ProvingKeyMaterialRefDTO>;
+  const zkir = assertBytes(material.zkir, 'ZKIR');
+  const verifierKey = assertBytes(material.verifierKey, 'Verifier key');
+  // A prover key the page has sent before travels as its hash only.
+  if (material.proverKey === undefined && material.proverKeySha256 !== undefined) {
+    return { zkir, verifierKey, proverKeySha256: assertSha256(material.proverKeySha256, 'Prover key hash') };
+  }
+  return { zkir, verifierKey, proverKey: assertBytes(material.proverKey, 'Prover key') };
 }
 
 function payFeesOption(options: unknown): boolean {
@@ -182,7 +200,8 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       const configuration: Configuration = {
         indexerUri: config.indexerUrl,
         indexerWsUri: toWsUrl(config.indexerUrl) + '/ws',
-        substrateNodeUri: config.nodeUrl,
+        // The node the user chose, never the auth relay, which carries their credential.
+        substrateNodeUri: publicNodeUrl(network),
         networkId: config.id,
       };
       return configuration;
@@ -205,7 +224,7 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       if (method === 'provingProviderCheck') {
         const json = await call('os/provingProviderCheck', {
           network: config,
-          payloadJson: encodeBigintJson({ serializedPreimage, keyLocation, keyMaterial }),
+          payloadJson: encodeBigintJson({ origin, serializedPreimage, keyLocation, keyMaterial }),
         });
         return decodeBigintJson<(bigint | undefined)[]>(json);
       }
@@ -215,9 +234,41 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
       }
       const json = await call('os/provingProviderProve', {
         network: config,
-        payloadJson: encodeBigintJson({ serializedPreimage, keyLocation, keyMaterial, overwriteBindingInput }),
+        payloadJson: encodeBigintJson({ origin, serializedPreimage, keyLocation, keyMaterial, overwriteBindingInput }),
       });
       return decodeBigintJson<Uint8Array>(json);
+    }
+
+    // A contract's prover key crosses once, in chunks; later proofs name it by SHA-256.
+    case 'proverKeyPut': {
+      requireConnected(origin);
+      const [sha256, uploadId, index, count, chunk] = params;
+      if (typeof uploadId !== 'string' || uploadId === '' || uploadId.length > 64) {
+        throw connectorError('InvalidRequest', 'Prover key upload needs an upload id');
+      }
+      if (!Number.isInteger(index) || !Number.isInteger(count)) {
+        throw connectorError('InvalidRequest', 'Prover key upload needs an integer chunk index and count');
+      }
+      return call('os/proverKeyPut', {
+        payloadJson: encodeBigintJson({
+          origin,
+          sha256: assertSha256(sha256, 'Prover key hash'),
+          uploadId,
+          index: index as number,
+          count: count as number,
+          chunk: assertBytes(chunk, 'Prover key chunk'),
+        }),
+      });
+    }
+
+    // Asks every time, as deriveAppSecret does: the list shows the site every shielded coin,
+    // nonces included, which totals alone never did.
+    case 'getShieldedCoins': {
+      const { session, name, network } = requireConnected(origin);
+      await approve('shieldedCoins', origin, {}, 'User rejected sharing shielded coins');
+      return decodeBigintJson(
+        await call('os/shieldedCoinsGet', { seedHex: session.unlocked.seedHex, walletName: name, network: networkConfig(network) }),
+      );
     }
 
     case 'getShieldedBalances': {
@@ -381,7 +432,84 @@ async function dispatch(origin: string, method: string, params: unknown[]): Prom
   }
 }
 
-function toWireError(err: unknown): { code: ErrorCode; reason: string } {
+// --- CIP-30 (the extension's dispatchCip30) -----------------------------------------------
+
+/** CIP-30 methods that only derive, so they need no Blockfrost project id. */
+const CIP30_OFFLINE = new Set([
+  'getNetworkId',
+  'getUsedAddresses',
+  'getUnusedAddresses',
+  'getChangeAddress',
+  'getRewardAddresses',
+  'getExtensions',
+]);
+
+/** CIP-30 methods that spend or sign, and so must be approved every time. */
+const CIP30_SIGNING = new Set(['signTx', 'signData', 'submitTx']);
+
+async function dispatchCip30(origin: string, method: string, params: unknown[]): Promise<unknown> {
+  if (method === 'isEnabled') {
+    const current = active && sessions.get(active.name) ? active : null;
+    return current ? isAllowed(origin, current.network) : false;
+  }
+
+  if (method === 'enable') {
+    const { name, network } = requireSession();
+    if (!isAllowed(origin, network)) {
+      await approve('connect', origin, { networkId: network, cardano: true }, 'User rejected the connection request');
+      saveGrants({ ...loadGrants(), [origin]: { networkId: network, grantedAt: Date.now() } });
+    }
+    // Fail here rather than at the first getBalance: a dApp that enabled reasonably assumes
+    // the wallet can answer.
+    await cardanoContext(name, network);
+    return true;
+  }
+
+  // From here every rejection is in CIP-30's own vocabulary, which Cardano dApps switch on.
+  const current = active && sessions.get(active.name) ? active : null;
+  if (!current || !isAllowed(origin, current.network)) {
+    throw { code: CIP30_CODES.apiRefused, info: `${origin} is not authorized; call enable() first` };
+  }
+  const { name, network } = current;
+  if (!CIP30_OFFLINE.has(method) && !blockfrostProjectId) {
+    throw new Error('Add a Cardano Blockfrost project ID in Moth Settings first.');
+  }
+  // Resolved before any prompt and reused to sign, so the key that signs is the one the
+  // approval named, even if the active account changes meanwhile.
+  const context = await cardanoContext(name, network, blockfrostProjectId);
+  const { mnemonic, config, accountIndex } = context;
+
+  if (CIP30_SIGNING.has(method)) {
+    // Decoded before the prompt: an approval the user cannot read is a blind signature.
+    const preview = await call('os/cardanoDescribeSigning', {
+      mnemonic,
+      config,
+      method: method as 'signTx' | 'signData' | 'submitTx',
+      params,
+      accountIndex,
+    });
+    const approved = await requestApproval('cardanoSign', origin, {
+      method,
+      cardanoNetwork: config.network,
+      walletName: name,
+      accountLabel: context.account.label,
+      accountKind: context.account.kind,
+      preview,
+    });
+    if (!approved) {
+      const info = 'User rejected the request';
+      if (method === 'signTx') throw { code: CIP30_CODES.txSignUserDeclined, info };
+      if (method === 'signData') throw { code: CIP30_CODES.dataSignUserDeclined, info };
+      throw { code: CIP30_CODES.txSendRefused, info };
+    }
+  }
+  return call('os/cardanoCip30', { mnemonic, config, method, params, accountIndex });
+}
+
+function toWireError(err: unknown): { code: ErrorCode; reason: string; cip30?: unknown } {
+  // A CIP-30 error has a numeric code (or only maxSize); carry it intact for the page.
+  const cip30 = asCip30Error(err);
+  if (cip30) return { code: 'InternalError', reason: describeCip30Error(cip30), cip30 };
   const api = err as Partial<APIError>;
   if (api?.type === 'DAppConnectorAPIError' && api.code) return { code: api.code, reason: String(api.reason ?? api.message) };
   const detail = describeErrorFields(err);
@@ -392,9 +520,10 @@ function toWireError(err: unknown): { code: ErrorCode; reason: string } {
 // --- API for Swift -------------------------------------------------------------------------
 
 export const connector = {
-  /** Sets the wallet DApps talk to; null when locked. */
-  setActive(name: string | null, network?: string) {
+  /** Sets the wallet DApps talk to (null when locked), and its Cardano network's Blockfrost project. */
+  setActive(name: string | null, network?: string, projectId?: string | null) {
     active = name && network ? { name, network } : null;
+    blockfrostProjectId = active ? (projectId ?? null) : null;
     if (!active) connector.rejectAll();
   },
 
@@ -402,7 +531,11 @@ export const connector = {
   async request(origin: string, method: string, paramsJson: string): Promise<string> {
     try {
       const params = decodeBigintJson<unknown[]>(paramsJson);
-      const result = await dispatch(origin, method, Array.isArray(params) ? params : []);
+      const args = Array.isArray(params) ? params : [];
+      // `cardano.*` is the CIP-30 bridge; a Cardano dApp cannot reach a Midnight method, or the reverse.
+      const result = method.startsWith('cardano.')
+        ? await dispatchCip30(origin, method.slice('cardano.'.length), args)
+        : await dispatch(origin, method, args);
       return JSON.stringify({ ok: true, resultJson: encodeBigintJson(result) });
     } catch (err) {
       return JSON.stringify({ ok: false, error: toWireError(err) });

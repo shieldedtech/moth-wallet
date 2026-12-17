@@ -9,12 +9,9 @@ import { nodePolyfills } from 'vite-plugin-node-polyfills';
 const REPO = fileURLToPath(new URL('../../..', import.meta.url));
 // Same polyfills as the extension (packages/extension/wxt.config.ts).
 const NODE_POLYFILLS = { include: ['buffer', 'process', 'stream', 'util', 'events'], globals: { Buffer: true, process: true, global: true } };
-// Published ledger-v8 8.x restores DUST state in quadratic time; see README.md.
-const LEDGER_SRC = process.env.LEDGER === 'src';
 const alias = {
   '@shieldedtech/moth-browser': `${REPO}/packages/browser/dist/index.js`,
   'moth-ext': `${REPO}/packages/extension/lib`,
-  ...(LEDGER_SRC ? { '@midnightntwrk/ledger-v8': `${import.meta.dirname}/../vendor/ledger-v8/midnight_ledger_wasm.js` } : {}),
 };
 
 export default defineConfig({

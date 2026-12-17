@@ -18,3 +18,9 @@ rustls-platform-verifier = "0.6"
 
 [profile.release]
 lto = "thin"
+
+# Same patches as ../../shared/native/Cargo.toml (patches only apply at the root crate).
+[patch.crates-io]
+midnight-base-crypto = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }
+midnight-serialize = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }
+midnight-transient-crypto = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "ledger-9.1.0.2" }

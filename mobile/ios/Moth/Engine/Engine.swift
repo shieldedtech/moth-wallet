@@ -24,6 +24,20 @@ enum EngineEvent {
     case txStage(String)
     case workerError(String)
     case approval(ApprovalRequest)
+    case relayState(RelayState)
+}
+
+/// Whether the node relay is reachable (the worker's RelayState, offscreen/relay-socket.ts).
+struct RelayState: Decodable, Equatable {
+    /// connecting, connected or unreachable.
+    let status: String
+    let url: String
+    let httpStatus: Int?
+    /// forbidden, reachable, unreachable, or nil.
+    let reason: String?
+    let attempts: Int
+    /// Epoch milliseconds of the next attempt, if one is scheduled.
+    let nextRetryAt: Double?
 }
 
 /// A DApp request waiting for the user (engine/connector.ts `requestApproval`).
@@ -50,15 +64,14 @@ final class Engine: NSObject {
     private var navigation: WKNavigation?
     private var committed = false
 
-    override init() {
+    /// `endpoints`: node and indexer URL overrides by network, as `setEndpoints` takes them.
+    init(endpoints: [String: [String: String]] = [:]) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.setURLSchemeHandler(
             EngineScheme(files: Bundle.main.resourceURL!.appendingPathComponent("engine")),
             forURLScheme: EngineScheme.scheme)
-        config.userContentController.addUserScript(WKUserScript(
-            source: "window.MOTH_PROVER_URL='\(NativeProver.url)';",
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(Self.startScript(endpoints))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.configuration.userContentController.add(WeakHandler(self), name: "moth")
@@ -67,6 +80,22 @@ final class Engine: NSObject {
         webView.isInspectable = true
         #endif
         load()
+    }
+
+    /// Globals the page reads before its modules run: the prover URL and the endpoint overrides.
+    private static func startScript(_ endpoints: [String: [String: String]]) -> WKUserScript {
+        let json = (try? JSONSerialization.data(withJSONObject: endpoints)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return WKUserScript(
+            source: "window.MOTH_PROVER_URL='\(NativeProver.url)'; window.MOTH_ENDPOINTS=\(json);",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    /// Applies endpoint overrides now, and to any later reload of the page.
+    func setEndpoints(_ endpoints: [String: [String: String]], network: String) async throws {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(Self.startScript(endpoints))
+        try await run("setEndpoints", [network, endpoints[network] ?? [:]])
     }
 
     private func load() {
@@ -153,6 +182,11 @@ final class Engine: NSObject {
             onEvent(.syncMessage(data as? String ?? ""))
         case "txStage":
             onEvent(.txStage(String(describing: data ?? "")))
+        case "relayState":
+            if let json = try? JSONSerialization.data(withJSONObject: data ?? NSNull()),
+               let state = try? JSONDecoder().decode(RelayState.self, from: json) {
+                onEvent(.relayState(state))
+            }
         case "workerError":
             onEvent(.workerError(data as? String ?? "wallet worker failed"))
         case "approval":

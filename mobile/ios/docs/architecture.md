@@ -89,7 +89,6 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     PKGS["moth packages/<br/>yarn build"] --> BE["scripts/build-engine.sh<br/>tsc · vite · esbuild"]
-    LEDGER["scripts/build-ledger-wasm.sh<br/>ledger-v8 + DUST-restore fix"] --> BE
     PRESEED["packages/extension/public/preseed"] --> BE
     BE --> DIST["engine/dist<br/>page · worker · WASM · inject.js · preseed"]
     CARGO["scripts/build-native.sh<br/>cargo, per platform"] --> LIB["libmoth_native.a"]

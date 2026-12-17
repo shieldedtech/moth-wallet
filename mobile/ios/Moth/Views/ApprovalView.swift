@@ -13,6 +13,9 @@ struct ApprovalView: View {
                     LabeledContent("Account", value: model.active?.title ?? "")
                     LabeledContent("Network", value: model.network)
                 }
+                if valueBearingNetworks.contains(model.network) {
+                    Section { Text(MainnetCaveat.short(model.network)).font(.footnote).foregroundStyle(.orange) }
+                }
                 details
             }
             .navigationTitle(title)
@@ -36,6 +39,8 @@ struct ApprovalView: View {
         case "balance": "Approve transaction"
         case "transfer": "Approve transfer"
         case "submit": "Submit transaction"
+        case "shieldedCoins": "Share shielded coins"
+        case "cardanoSign": "Sign on Cardano"
         default: "Request"
         }
     }
@@ -45,6 +50,8 @@ struct ApprovalView: View {
         case "connect": "Connect"
         case "signData": "Sign"
         case "submit": "Submit"
+        case "shieldedCoins": "Share"
+        case "cardanoSign": (request.payload["method"] as? String) == "submitTx" ? "Submit" : "Sign"
         default: "Approve"
         }
     }
@@ -53,6 +60,9 @@ struct ApprovalView: View {
         let p = request.payload
         switch request.kind {
         case "connect":
+            if p["cardano"] as? Bool == true {
+                Section { Text("This site uses Moth's Cardano connector. Connecting also lets it use Moth's Midnight connector, as in the extension.").font(.footnote) }
+            }
             Section {
                 Label("See your addresses and balances", systemImage: "eye")
                 Label("Ask you to approve transactions and signatures", systemImage: "signature")
@@ -92,10 +102,76 @@ struct ApprovalView: View {
                 }
             }
             fees(p)
+        case "shieldedCoins":
+            Section {
+                Text("\(request.origin) wants to see each shielded coin in this account, with the details needed to spend it.")
+            }
+            Section {
+                Text("The site sees every shielded coin’s value and token, and can recognise coins it sent you. It can’t spend them: any transaction still needs your approval. Only allow it for sites you trust.")
+                    .font(.footnote)
+            }
+        case "cardanoSign":
+            cardanoSign(p)
         case "submit":
             Section { Text("Sends a \(p["bytes"] as? Int ?? 0)-byte transaction this site prepared to the network. This cannot be undone.") }
         default:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder private func cardanoSign(_ p: [String: Any]) -> some View {
+        let preview = p["preview"] as? [String: Any] ?? [:]
+        Section {
+            LabeledContent("Request", value: p["method"] as? String ?? "")
+            LabeledContent("Cardano network", value: p["cardanoNetwork"] as? String ?? "")
+            LabeledContent("Signing account", value: (p["accountKind"] as? String) == "imported"
+                           ? "\(p["accountLabel"] as? String ?? "") (imported)" : p["accountLabel"] as? String ?? "")
+        } footer: {
+            Text("\(request.origin) is asking your Cardano key to sign.")
+        }
+        if let payload = preview["payload"] as? [String: Any] {
+            Section("Message (\(payload["kind"] as? String ?? ""))") {
+                Text(payload["value"] as? String ?? "").font(.body.monospaced()).textSelection(.enabled)
+            }
+        }
+        if let tx = preview["tx"] as? [String: Any] {
+            Section {
+                LabeledContent("Net change to this wallet", value: "\(tx["netAda"] as? String ?? "?") ADA")
+                LabeledContent("Spent from this wallet", value: "\(tx["spentAda"] as? String ?? "?") ADA")
+                LabeledContent("Network fee", value: "\(tx["feeAda"] as? String ?? "?") ADA")
+                if let foreign = tx["foreignInputs"] as? Int, foreign > 0 {
+                    LabeledContent("Inputs from others", value: "\(foreign)")
+                }
+                if let mint = tx["mintPolicies"] as? Int, mint > 0 {
+                    LabeledContent("Minting or burning (policies)", value: "\(mint)")
+                }
+                if let certs = tx["certificates"] as? [String], !certs.isEmpty {
+                    LabeledContent("Certificates", value: certs.joined(separator: ", "))
+                }
+                let keys = (tx["signsWith"] as? [String]) ?? []
+                LabeledContent("Signs with", value: keys.isEmpty ? "No key of this account" : keys.map { $0 == "stake" ? "stake key" : "payment key" }.joined(separator: ", "))
+            }
+            let outputs = (tx["outputs"] as? [[String: Any]]) ?? []
+            if !outputs.isEmpty {
+                Section("Outputs") {
+                    ForEach(Array(outputs.enumerated()), id: \.offset) { item in
+                        let out = item.element
+                        let assets = out["assets"] as? Int ?? 0
+                        VStack(alignment: .leading) {
+                            LabeledContent((out["toThisWallet"] as? Bool) == true ? "Output \(item.offset + 1) (this wallet)" : "Output \(item.offset + 1)",
+                                           value: assets > 0 ? "\(out["ada"] as? String ?? "?") ADA + \(assets) assets" : "\(out["ada"] as? String ?? "?") ADA")
+                            Text(out["address"] as? String ?? "").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+            }
+            let withdrawals = (tx["withdrawals"] as? [[String: Any]]) ?? []
+            ForEach(Array(withdrawals.enumerated()), id: \.offset) { item in
+                Section { LabeledContent("Reward withdrawal", value: "\(item.element["ada"] as? String ?? "?") ADA") }
+            }
+        }
+        Section {
+            Text("Moth decoded this from what the site sent. Approve only if every line is what you expect.").font(.footnote).foregroundStyle(.orange)
         }
     }
 
