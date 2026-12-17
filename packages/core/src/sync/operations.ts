@@ -554,6 +554,22 @@ export async function designateForDust(
 }
 
 /**
+ * Build and prove a DUST registration without submitting it, for a caller that
+ * records the transaction before it is sent. Null when nothing is left to register.
+ */
+export async function buildDustRegistration(
+  facade: WalletFacade,
+  seedHex: string,
+  networkId: string,
+  receiver?: string,
+  onProgress?: (stage: TxStage) => void,
+  selectedUtxos?: NightUtxo[]
+): Promise<FinalizedTransaction | null> {
+  const ks = unshieldedKeystore(deriveKeysFromSeed(seedHex), networkId);
+  return buildDustRegistrationImpl(facade, ks, networkId, receiver, onProgress, selectedUtxos);
+}
+
+/**
  * Whether registration can pay its own fee yet, and if not, how long until it
  * can. Reads state and builds a throwaway transaction for costing; books
  * nothing and spends nothing.
@@ -612,6 +628,21 @@ async function designateForDustImpl(
   onProgress: ((stage: TxStage) => void) | undefined,
   selectedUtxos: NightUtxo[] | undefined,
 ): Promise<string | null> {
+  const finalized = await buildDustRegistrationImpl(facade, ks, networkId, receiver, onProgress, selectedUtxos);
+  if (!finalized) return null;
+
+  onProgress?.('submitting');
+  return submitWithRetry(facade, finalized);
+}
+
+async function buildDustRegistrationImpl(
+  facade: WalletFacade,
+  ks: UnshieldedKeystore,
+  networkId: string,
+  receiver: string | undefined,
+  onProgress: ((stage: TxStage) => void) | undefined,
+  selectedUtxos: NightUtxo[] | undefined,
+): Promise<FinalizedTransaction | null> {
   let utxos: UtxoWithMeta[];
   if (selectedUtxos && selectedUtxos.length > 0) {
     utxos = selectedUtxos.map((u) => u.raw);
@@ -665,10 +696,7 @@ async function designateForDustImpl(
   }
 
   onProgress?.('proving');
-  const finalized = await proveRecipe(facade, recipe);
-
-  onProgress?.('submitting');
-  return submitWithRetry(facade, finalized);
+  return proveRecipe(facade, recipe);
 }
 
 /**
@@ -702,12 +730,39 @@ export async function dedesignateFromDust(
   return dedesignateFromDustImpl(facade, ks, onProgress, selectedUtxos);
 }
 
+/**
+ * Build and prove a DUST deregistration without submitting it, for a caller
+ * that records the transaction before it is sent.
+ */
+export async function buildDustDeregistration(
+  facade: WalletFacade,
+  seedHex: string,
+  networkId: string,
+  onProgress?: (stage: TxStage) => void,
+  selectedUtxos?: NightUtxo[]
+): Promise<FinalizedTransaction> {
+  const ks = unshieldedKeystore(deriveKeysFromSeed(seedHex), networkId);
+  return buildDustDeregistrationImpl(facade, ks, onProgress, selectedUtxos);
+}
+
 async function dedesignateFromDustImpl(
   facade: WalletFacade,
   ks: UnshieldedKeystore,
   onProgress: ((stage: TxStage) => void) | undefined,
   selectedUtxos: NightUtxo[] | undefined,
 ): Promise<string> {
+  const finalized = await buildDustDeregistrationImpl(facade, ks, onProgress, selectedUtxos);
+
+  onProgress?.('submitting');
+  return submitWithRetry(facade, finalized);
+}
+
+async function buildDustDeregistrationImpl(
+  facade: WalletFacade,
+  ks: UnshieldedKeystore,
+  onProgress: ((stage: TxStage) => void) | undefined,
+  selectedUtxos: NightUtxo[] | undefined,
+): Promise<FinalizedTransaction> {
   let utxos: UtxoWithMeta[];
   if (selectedUtxos && selectedUtxos.length > 0) {
     utxos = selectedUtxos.map((u) => u.raw);
@@ -731,7 +786,6 @@ async function dedesignateFromDustImpl(
     ttl: new Date(Date.now() + 30 * 60_000),
   });
 
-  onProgress?.('submitting');
-  const finalized = await proveRecipe(facade, balancedRecipe);
-  return submitWithRetry(facade, finalized);
+  onProgress?.('proving');
+  return proveRecipe(facade, balancedRecipe);
 }
