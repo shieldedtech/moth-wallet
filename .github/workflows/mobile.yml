@@ -23,9 +23,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push supersedes its older run. On main, every merge gets its own
+# run: cancelling there left about half of main's commits with no mobile result at all.
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
