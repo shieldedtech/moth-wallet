@@ -144,16 +144,21 @@ func tap(_ button: XCUIElement, until result: XCUIElement, attempts: Int = 3) {
     XCTFail("\(result) never appeared after tapping \(button) \(attempts) times")
 }
 
-/// Taps `button` until its action starts: the button disables while the app is busy, or `result`
-/// appears. A result that takes longer than a retry, behind Face ID or the prover, is not taken
-/// for a lost tap, so the action never runs twice.
-func tapUntilStarted(_ button: XCUIElement, result: XCUIElement, attempts: Int = 3) {
-    let started = NSPredicate { _, _ in result.exists || (button.exists && !button.isEnabled) }
+/// Taps `button` until `result` appears, within `timeout`, and returns whether it did. The button
+/// is disabled while its action runs but also while the wallet is not synced, so tap again only
+/// once it is enabled with no result: the last tap was lost, and the action is not running.
+func tap(_ button: XCUIElement, until result: XCUIElement, within timeout: TimeInterval, attempts: Int = 3) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    let tappable = NSPredicate { _, _ in result.exists || (button.exists && button.isEnabled) }
     for attempt in 0..<attempts {
-        if attempt == 0 || (!result.exists && button.exists && button.isEnabled && button.isHittable) { button.tap() }
-        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: started, object: nil)], timeout: 5) == .completed { return }
+        if attempt > 0 && !button.isHittable { break }
+        button.tap()
+        if result.waitForExistence(timeout: 5) { return true }
+        let left = deadline.timeIntervalSinceNow
+        guard left > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: tappable, object: nil)], timeout: left) == .completed else { break }
+        if result.exists { return true }
     }
-    XCTFail("\(button) never started after \(attempts) taps")
+    return result.exists
 }
 
 extension XCUIElement {

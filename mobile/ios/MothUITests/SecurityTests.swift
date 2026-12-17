@@ -28,8 +28,7 @@ final class SecurityTests: XCTestCase {
         tap(app.buttons["Generate DUST from NIGHT"], until: register)
         XCTAssertTrue(register.waitForEnabled(timeout: 180), "synced")
         let nothing = app.staticTexts["This account has no NIGHT to register."]
-        tapUntilStarted(register, result: nothing)
-        XCTAssertTrue(nothing.waitForExistence(timeout: 60), "ran after Face ID")
+        XCTAssertTrue(tap(register, until: nothing, within: 60), "ran after Face ID")
         app.alerts.buttons["OK"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
