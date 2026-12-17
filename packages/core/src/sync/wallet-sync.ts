@@ -26,7 +26,7 @@ import {ensureEmptyRefCache, preSeedNewWallet} from './preseed.js';
 import {EMPTY_REF_WALLET, InMemorySyncStateStore, syncStateKey, type SyncStateStore, type WalletPart} from './sync-store.js';
 import {initialDustParameters} from './ledger-routing.js';
 import {spendableDust, summarizeDustGeneration, type DustGeneration} from './dust-generation.js';
-import {TerminatingDustWallet, type DustFeePass, type MothDustWallet} from './dust-transacting.js';
+import {DUST_COST_PARAMETERS, TerminatingDustWallet, type DustFeePass, type MothDustWallet} from './dust-transacting.js';
 import {dustProgressFor, overallSyncProgress, type DustPassPosition, type SubWallet} from './progress.js';
 import {partsToSeed, preSeedPlan, birthdayAdmits, type SeedablePart} from './preseed-parts.js';
 import {dustHistoryBefore} from './dust-history.js';
@@ -190,16 +190,6 @@ function installLogSuppression(): void {
     origConsoleError.call(console, 'Unhandled rejection:', reason);
   });
 }
-
-// `additionalFeeOverhead` is not a margin on a computed fee — it IS the fee.
-// Balancing prices a proof-erased transaction before proving, and on preprod the
-// ledger answers 1 speck whether the transaction carries one transfer or two, so
-// this constant covers what the proofs weigh. See
-// docs/upstream-issues/dust-fee-priced-before-proving.md.
-const DUST_COST_PARAMETERS = {
-  additionalFeeOverhead: 300_000_000_000_000n,
-  feeBlocksMargin: 5,
-};
 
 export type {DustGeneration} from './dust-generation.js';
 
