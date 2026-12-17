@@ -31,6 +31,28 @@ vi.mock('../lib/background/approvals', () => ({ hasPendingApproval: () => hasPen
 
 vi.mock('../lib/background/keepalive', () => ({ acquireKeepalive: vi.fn(), releaseKeepalive: vi.fn() }));
 
+// The idle path reads auto-lock and the session. Defaults: a timeout, and locked.
+const getSettings = vi.fn<() => Promise<{ autoLockMinutes: number | null }>>();
+const getSession = vi.fn<() => Promise<unknown>>();
+const getNetworkConfig = vi.fn<() => Promise<unknown>>();
+vi.mock('../lib/background/settings', () => ({
+  getSettings: () => getSettings(),
+  getNetworkConfig: () => getNetworkConfig(),
+}));
+vi.mock('../lib/background/session', () => ({ getSession: () => getSession() }));
+
+function resetIdleDeps(): void {
+  getSettings.mockReset().mockResolvedValue({ autoLockMinutes: 60 });
+  getSession.mockReset().mockResolvedValue(null);
+  getNetworkConfig.mockReset().mockResolvedValue({ id: 'preprod' });
+}
+resetIdleDeps();
+
+const recordTiming = vi.fn<(source: string, message: string) => Promise<void>>();
+vi.mock('../lib/background/timings', () => ({
+  record: (source: string, message: string) => recordTiming(source, message),
+}));
+
 const TEARDOWN_DELAY_MS = 10_000;
 
 function fakePort() {
@@ -69,6 +91,8 @@ describe('sync-service teardown', () => {
     close.mockReset().mockResolvedValue(undefined);
     syncEnsure.mockReset().mockResolvedValue(undefined);
     hasPendingApproval.mockReset().mockReturnValue(false);
+    recordTiming.mockReset().mockResolvedValue(undefined);
+    resetIdleDeps();
     sync = await import('../lib/background/sync-service');
   });
 
@@ -238,6 +262,182 @@ describe('sync-service teardown', () => {
 
     expect(syncStop).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
+  });
+
+  // An approval can be raised without a port or an op, so it does not cancel the timer.
+  it('does not exit when an approval is raised during the debounce', async () => {
+    vi.useFakeTimers();
+    const { port, disconnect } = fakePort();
+    sync.addPort(port);
+    disconnect();
+    hasPendingApproval.mockReturnValue(true);
+
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+    expect(getSettings).not.toHaveBeenCalled();
+    expect(syncStop).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('does not exit when a window opens while the idle check reads the settings', async () => {
+    let answer: (settings: { autoLockMinutes: number | null }) => void = () => {};
+    getSettings.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.useFakeTimers();
+    const { port, disconnect } = fakePort();
+    sync.addPort(port);
+    disconnect();
+    await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+    sync.addPort(fakePort().port);
+    answer({ autoLockMinutes: 60 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(syncStop).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  describe('with auto-lock set to never', () => {
+    const session = { seedHex: 'ab'.repeat(32), walletName: 'Account-2' };
+
+    beforeEach(() => {
+      getSettings.mockResolvedValue({ autoLockMinutes: null });
+      getSession.mockResolvedValue(session);
+    });
+
+    it('keeps an unlocked wallet syncing after its last window closes', async () => {
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncStop).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('still exits once the wallet is locked', async () => {
+      getSession.mockResolvedValue(null);
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the settings cannot be read', async () => {
+      getSettings.mockRejectedValue(new Error('storage unavailable'));
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    // A restarted service worker has no currentKey, so balance emissions from the
+    // still-running engine would not be saved until it re-attaches.
+    it('reconcileStartup re-attaches to the running sync instead of closing it', async () => {
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(syncEnsure).toHaveBeenCalledWith(expect.objectContaining({ walletName: 'Account-2' }));
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    // Nothing retries a failed re-attach with no window open, and the engine it
+    // leaves behind saves no snapshots, so it exits like every other failure.
+    it('exits and records it when the re-attach fails', async () => {
+      syncEnsure.mockRejectedValue(new Error('Offscreen document did not become ready'));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('failed to start'));
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('exits when the network settings cannot be read for the re-attach', async () => {
+      getNetworkConfig.mockRejectedValue(new Error('storage unavailable'));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    // A panel that opens during the re-attach shares it. An early return told the panel
+    // its sync had started, so the failure reached nobody and nothing retried it.
+    it('gives a panel that opened during a failed re-attach the failure, and keeps its document', async () => {
+      let failEnsure: (error: Error) => void = () => {};
+      syncEnsure.mockReturnValue(new Promise<void>((_, reject) => (failEnsure = reject)));
+      vi.useFakeTimers();
+      sync.reconcileStartup();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      sync.addPort(fakePort().port);
+      const panelStart = sync.startSync(session as never, { id: 'preprod' } as never);
+      const panelFails = expect(panelStart).rejects.toThrow('did not become ready');
+      failEnsure(new Error('Offscreen document did not become ready'));
+      await panelFails;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).not.toHaveBeenCalledWith('sync', expect.stringContaining('exiting'));
+      expect(syncStop).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    // The reverse order: the panel's own start is still in flight when the panel
+    // closes, so the idle check waits it out instead of taking it for a running sync.
+    it('exits when a start still in flight at the idle check fails with no window open', async () => {
+      let failEnsure: (error: Error) => void = () => {};
+      syncEnsure.mockReturnValue(new Promise<void>((_, reject) => (failEnsure = reject)));
+      vi.useFakeTimers();
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      const panelStart = sync.startSync(session as never, { id: 'preprod' } as never);
+      const panelFails = expect(panelStart).rejects.toThrow('did not become ready');
+      disconnect();
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+      expect(close).not.toHaveBeenCalled();
+
+      failEnsure(new Error('Offscreen document did not become ready'));
+      await panelFails;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(recordTiming).toHaveBeenCalledWith('sync', expect.stringContaining('failed to start'));
+      expect(syncStop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not re-ensure a sync this worker already started', async () => {
+      vi.useFakeTimers();
+      await sync.startSync(session as never, { id: 'preprod' } as never);
+      const { port, disconnect } = fakePort();
+      sync.addPort(port);
+      disconnect();
+
+      await vi.advanceTimersByTimeAsync(TEARDOWN_DELAY_MS);
+
+      expect(syncEnsure).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -672,5 +872,87 @@ describe('sync-service activity fan-out', () => {
     offscreenHandlers.get('os/eventActivityChanged')?.({ data: 'a'.repeat(64) });
 
     expect(port.postMessage).toHaveBeenCalledWith({ kind: 'activityChanged', hash: 'a'.repeat(64) });
+  });
+});
+
+// A second caller used to return at once while the first start was still in flight,
+// as if the sync had started, so its failure reached nobody and nothing retried it.
+describe('startSync with a start already in flight', () => {
+  const session = { seedHex: 'ab'.repeat(32), walletName: 'Account-1' } as never;
+  const network = { id: 'preprod' };
+  const NOT_READY = 'Offscreen document did not become ready';
+  let sync: typeof import('../lib/background/sync-service');
+  let ensure: { resolve: () => void; reject: (error: Error) => void };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    exists.mockReset().mockResolvedValue(true);
+    syncStop.mockReset().mockResolvedValue(undefined);
+    close.mockReset().mockResolvedValue(undefined);
+    hasPendingApproval.mockReset().mockReturnValue(false);
+    // The first ensure stays pending until the test settles it; later ones succeed.
+    syncEnsure.mockReset().mockResolvedValue(undefined);
+    syncEnsure.mockReturnValueOnce(new Promise<void>((resolve, reject) => (ensure = { resolve, reject })));
+    sync = await import('../lib/background/sync-service');
+  });
+
+  /** Starts a sync and returns once its ensure is in flight. */
+  async function startInFlight(): Promise<{ done: Promise<void> }> {
+    const done = sync.startSync(session, network as never);
+    await vi.waitFor(() => expect(syncEnsure).toHaveBeenCalledTimes(1));
+    return { done };
+  }
+
+  it('gives a second caller for the same target the failure of the first', async () => {
+    const first = await startInFlight();
+    const second = sync.startSync(session, { ...network } as never);
+    const firstFails = expect(first.done).rejects.toThrow(NOT_READY);
+    const secondFails = expect(second).rejects.toThrow(NOT_READY);
+
+    ensure.reject(new Error(NOT_READY));
+
+    await firstFails;
+    await secondFails;
+    expect(syncEnsure).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a second caller waiting until the first start has succeeded', async () => {
+    const first = await startInFlight();
+    let secondSettled = false;
+    const second = sync.startSync(session, { ...network } as never).then(() => {
+      secondSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(secondSettled).toBe(false);
+
+    ensure.resolve();
+
+    await first.done;
+    await second;
+    expect(syncEnsure).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts afresh when a caller retries after the shared failure', async () => {
+    const first = await startInFlight();
+    const firstFails = expect(first.done).rejects.toThrow(NOT_READY);
+    ensure.reject(new Error(NOT_READY));
+    await firstFails;
+
+    await sync.startSync(session, network as never);
+
+    expect(syncEnsure).toHaveBeenCalledTimes(2);
+  });
+
+  // A stop abandons the start in flight, so the restart that follows must not share it.
+  it('does not share a start that was stopped', async () => {
+    const first = await startInFlight();
+    const firstFails = expect(first.done).rejects.toThrow('closed');
+    await sync.stopSync();
+
+    await sync.startSync(session, network as never);
+
+    expect(syncEnsure).toHaveBeenCalledTimes(2);
+    ensure.reject(new Error('message channel closed'));
+    await firstFails;
   });
 });

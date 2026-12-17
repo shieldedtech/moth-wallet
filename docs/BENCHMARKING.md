@@ -95,8 +95,10 @@ the fast path that ordinary cold opens do.
 
 ### A cold open that is *not* an unlock
 
-Close the panel, wait ~15s (the idle teardown is 10s), reopen it. This path
-*should* render from the cached snapshot. If you see a long gap before
+Close the panel, wait ~15s (the idle teardown is 10s), reopen it. Set auto-lock
+to a timeout first: with "Never lock" an unlocked wallet keeps syncing after the
+panel closes, so there is no cold open to measure. This path *should* render
+from the cached snapshot. If you see a long gap before
 `first balances emission`, the snapshot fast path is not working.
 
 ### New-account sync
