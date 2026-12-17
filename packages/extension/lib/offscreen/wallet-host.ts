@@ -17,8 +17,8 @@ import {
   balanceTransaction as coreBalanceTransaction,
   summarizeConnectorTransaction,
   buildSwapIntent,
-  designateForDust as coreDesignateForDust,
-  dedesignateFromDust as coreDedesignateFromDust,
+  buildDustRegistration,
+  buildDustDeregistration,
   submitFinalizedTransaction,
   transactionHashOf,
   activeProtocolVersion,
@@ -78,11 +78,14 @@ import { estimateUnlessInFlight } from './fee-estimate';
 import { NIGHT_TOKEN_ID } from '@shieldedtech/moth-wallet/types/tokens';
 import type { FeeEstimate, NightCoinRow } from '../messaging/protocol';
 import {
+  connectorSubmission,
+  forgetSubmissions,
   loadSubmissions,
   mergeSubmissions,
   recordSubmission,
-  saveSubmissions,
+  withoutUnsentRejections,
   submissionsKey,
+  type PreparedSubmission,
   type SubmittedTx,
 } from './submissions';
 import type {
@@ -420,6 +423,7 @@ async function startEngine(
   // startWalletSync and every subsequent op take walletKeys, and the raw seed
   // is not retained beyond this call.
   const walletKeys = deriveWalletKeys(seedHex);
+  let record: SyncRecord | undefined;
   const synced = startWalletSync(
     walletKeys,
     network,
@@ -430,11 +434,17 @@ async function startEngine(
     {
       syncStore: new IdbSyncStateStore(),
       onDustFeePass: logDustFeePass,
+      // The panel re-reads its feed on sync progress, which these entries never move.
+      // Guarded by identity: a replaced engine for the same wallet shares its key.
+      onSubmissionVerdict: (hash) => {
+        if (record && current === record) emit('os/eventActivityChanged', hash);
+      },
       ...(ON_MAIN_THREAD ? { batchUpdates: MAIN_THREAD_BATCH } : {}),
     },
   );
-  current = { key, network, synced, walletKeys };
-  return current;
+  record = { key, network, synced, walletKeys };
+  current = record;
+  return record;
 }
 
 // Rebuild of a stale local dust view (registered NIGHT past the grace period
@@ -785,14 +795,125 @@ function submitTracked<T>(network: NetworkConfig, walletName: string, submit: ()
   return submitWithHealthTracking(submit, {network, walletName});
 }
 
-// Best effort: a bookkeeping failure must never turn a submitted transaction
-// into a reported error — the tokens are already on their way.
-async function noteSubmitted(networkId: string, walletName: string, tx: SubmittedTx): Promise<void> {
+// Best effort: a bookkeeping failure must never fail or report an error for the
+// submission it describes.
+async function noteSubmitted(networkId: string, walletName: string, tx: SubmittedTx): Promise<boolean> {
   try {
     await recordSubmission(new IdbSyncStateStore(), networkId, walletName, tx);
+    return true;
   } catch {
-    /* ignore */
+    return false;
   }
+}
+
+/** The transaction's hash, or null for one the ledger cannot hash; such a transaction is submitted unrecorded. */
+function hashOrNull(transaction: Parameters<typeof transactionHashOf>[0]): string | null {
+  try {
+    return transactionHashOf(transaction);
+  } catch {
+    return null;
+  }
+}
+
+/** How long a submission waits on its feed record before going ahead without it. */
+const RECORD_WAIT_MS = 1_000;
+
+/**
+ * Wait for `work` at most `ms`, resolving whether it settled in that time; past
+ * it, `work` carries on in the background. `work` must not reject.
+ */
+function settledWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+/**
+ * Submit `transaction` with its feed record written first, so the row carries
+ * its recipient and amount while it is pending and if it is rejected. A
+ * submission that failed before history recorded it was never sent, so its
+ * record is dropped rather than left to show as pending. Both writes are given
+ * a bounded wait, so a stalled store cannot hold a send or its error.
+ *
+ * `send` defaults to a health-tracked submission; a caller that tracks the
+ * whole operation itself passes a plain one.
+ */
+async function submitRecorded(
+  wallet: SyncedWallet,
+  network: NetworkConfig,
+  walletName: string,
+  transaction: Parameters<typeof submitFinalizedTransaction>[1],
+  record: (hash: string) => SubmittedTx,
+  send: () => Promise<string> = () =>
+    submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, transaction)),
+): Promise<string> {
+  const hash = hashOrNull(transaction);
+  if (hash) {
+    const write = noteSubmitted(network.id, walletName, record(hash));
+    if (!(await settledWithin(write, RECORD_WAIT_MS))) {
+      // The feed may be read before this lands, and nothing else would tell the panel it has.
+      void write.then((saved) => {
+        if (saved && current?.key === `${network.id}/${walletName}`) emit('os/eventActivityChanged', hash);
+      });
+    }
+  }
+  try {
+    return await send();
+  } catch (error) {
+    if (hash) await settledWithin(forgetIfNeverSent(wallet, network.id, walletName, hash), RECORD_WAIT_MS);
+    throw error;
+  }
+}
+
+async function forgetIfNeverSent(
+  wallet: SyncedWallet,
+  networkId: string,
+  walletName: string,
+  hash: string,
+): Promise<void> {
+  try {
+    const entries = await wallet.facade.getAllFromTxHistory();
+    if (entries.some((entry) => entry.hash === hash)) return;
+    await forgetSubmissions(new IdbSyncStateStore(), networkId, walletName, [hash]);
+    emit('os/eventActivityChanged', hash);
+  } catch {
+    /* best effort: a record left behind shows as pending until it goes stale */
+  }
+}
+
+// What balancing or building learned about a connector transaction, kept until
+// the dApp asks for it to be submitted. Keyed by the wallet and network that
+// prepared it as well as its hash, so another wallet submitting the same bytes
+// gets none of it. Bounded, oldest out first.
+const PREPARED_MAX = 50;
+const preparedSubmissions = new Map<string, PreparedSubmission>();
+function preparedKey(network: NetworkConfig, walletName: string, hash: string): string {
+  return `${network.id}/${walletName}/${hash}`;
+}
+function rememberPrepared(
+  network: NetworkConfig,
+  walletName: string,
+  transaction: Parameters<typeof transactionHashOf>[0],
+  prepared: PreparedSubmission,
+): void {
+  const hash = hashOrNull(transaction);
+  if (!hash) return;
+  const key = preparedKey(network, walletName, hash);
+  preparedSubmissions.delete(key);
+  preparedSubmissions.set(key, prepared);
+  for (const oldest of preparedSubmissions.keys()) {
+    if (preparedSubmissions.size <= PREPARED_MAX) break;
+    preparedSubmissions.delete(oldest);
+  }
+}
+
+/** The feed record for a DUST registration or deregistration; history's entry cannot tell the two apart. */
+function dustSubmission(dustAction: NonNullable<SubmittedTx['dustAction']>): (hash: string) => SubmittedTx {
+  return (hash) => ({ hash, transactionHash: hash, submittedAt: Date.now(), kind: 'dust', dustAction });
 }
 
 export function sendTokens(
@@ -812,14 +933,13 @@ export function sendTokens(
       (stage) => emit('os/eventTxStage', stage),
     );
     emit('os/eventTxStage', 'submitting');
-    const txHash = await submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, finalized));
     // The activity feed's pending row is single-output. Record the rich detail
     // only for a lone output; a batch records a plain pending send (the applied
     // chain entry supplies every delta once it lands).
     const single = requests.length === 1 ? requests[0] : undefined;
-    await noteSubmitted(network.id, walletName, {
-      hash: txHash,
-      transactionHash: transactionHashOf(finalized),
+    const txHash = await submitRecorded(wallet, network, walletName, finalized, (hash) => ({
+      hash,
+      transactionHash: hash,
       submittedAt: Date.now(),
       kind: 'send',
       to: single?.to,
@@ -827,7 +947,7 @@ export function sendTokens(
       tokenKind: single?.type,
       amount: single?.amount,
       outputs: requests.length,
-    });
+    }));
     return { txHash };
   }));
 }
@@ -868,15 +988,21 @@ export async function registerDust(
   return trackOp(async () => {
     await ensureProver(network);
     const wallet = await syncEnsure(seedHex, walletName, network);
-    let txHash: string | null;
+    let txHash: string | null = null;
     try {
-      txHash = await coreDesignateForDust(
+      const finalized = await buildDustRegistration(
         wallet.facade,
         seedHex,
         network.id,
         dustAddress,
         (stage) => emit('os/eventTxStage', stage),
       );
+      if (finalized) {
+        emit('os/eventTxStage', 'submitting');
+        // Recorded before it is sent, so a refusal by the node still has a row in the feed.
+        txHash = await submitRecorded(wallet, network, walletName, finalized, dustSubmission('register'), () =>
+          submitFinalizedTransaction(wallet.facade, finalized));
+      }
       dustSpendHealthTracker(network.id, walletName).recordSuccess();
     } catch (e) {
       // Returned rather than rethrown: the panel needs the figures to render a
@@ -897,9 +1023,6 @@ export async function registerDust(
       // through here does.
       throw await diagnoseSubmissionFailure(dustSpendHealthTracker(network.id, walletName), e, {network});
     }
-    if (txHash) {
-      await noteSubmitted(network.id, walletName, { hash: txHash, submittedAt: Date.now(), kind: 'dust' });
-    }
     return { txHash };
   });
 }
@@ -915,14 +1038,17 @@ export async function deregisterDust(
   return trackOp(async () => {
     await ensureProver(network);
     const wallet = await syncEnsure(seedHex, walletName, network);
-    const txHash = await submitTracked(network, walletName, () =>
-      coreDedesignateFromDust(
+    const txHash = await submitTracked(network, walletName, async () => {
+      const finalized = await buildDustDeregistration(
         wallet.facade,
         seedHex,
         network.id,
         (stage) => emit('os/eventTxStage', stage),
-      ));
-    await noteSubmitted(network.id, walletName, { hash: txHash, submittedAt: Date.now(), kind: 'dust' });
+      );
+      emit('os/eventTxStage', 'submitting');
+      return submitRecorded(wallet, network, walletName, finalized, dustSubmission('deregister'), () =>
+        submitFinalizedTransaction(wallet.facade, finalized));
+    });
     return { txHash };
   });
 }
@@ -960,6 +1086,11 @@ export async function transferBuild(
       (stage) => emit('os/eventTxStage', stage),
       { payFees },
     );
+    const single = requests.length === 1 ? requests[0] : undefined;
+    rememberPrepared(network, walletName, finalized, {
+      spends: single ? [{ kind: single.type, tokenId: single.tokenId, amount: single.amount }] : [],
+      transfer: { to: single?.to, outputs: requests.length },
+    });
     return { txHex: toHex(finalized.serialize()) };
   });
 }
@@ -994,6 +1125,20 @@ export async function txSummary(network: NetworkConfig, txHex: string, sealed: b
   };
 }
 
+/** What balancing will take from the wallet, for the feed row; empty when the transaction cannot be read. */
+async function connectorSpends(
+  network: NetworkConfig,
+  txHex: string,
+  sealed: boolean,
+): Promise<PreparedSubmission['spends']> {
+  try {
+    const summary = summarizeConnectorTransaction(fromHex(txHex), sealed, await activeVersionIfSynced(network));
+    return summary.spends.map((spend) => ({ kind: spend.kind, tokenId: spend.tokenId, amount: spend.amount.toString() }));
+  } catch {
+    return [];
+  }
+}
+
 // Balance a dApp-supplied transaction (connector balance*Transaction). Needs a
 // synced wallet (to source balancing inputs) and the proof server (the balancing
 // segment is proven), so it preflights both like the transfer path.
@@ -1008,6 +1153,8 @@ export async function balanceTransaction(
   return trackOp(async () => {
     await ensureProver(network);
     const wallet = await connectorWallet(seedHex, walletName, network);
+    // Read before balancing: a balanced transaction has no deficits left to report.
+    const spends = await connectorSpends(network, txHex, sealed);
     const finalized = await coreBalanceTransaction(
       wallet.facade,
       activeWalletKeys(),
@@ -1017,6 +1164,7 @@ export async function balanceTransaction(
       (stage) => emit('os/eventTxStage', stage),
       { tokenKindsToBalance: payFees ? 'all' : ['shielded', 'unshielded'] },
     );
+    rememberPrepared(network, walletName, finalized, { spends });
     return { txHex: toHex(finalized.serialize()) };
   });
 }
@@ -1057,7 +1205,13 @@ export async function transferSubmit(
     const wallet = await syncEnsure(seedHex, walletName, network);
     // The hex carries no protocol version; the facade reads it with the ledger it is acting at.
     const transaction = wallet.facade.adoptTransaction(fromHex(txHex), 'Finalized');
-    await submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, transaction));
+    try {
+      await submitRecorded(wallet, network, walletName, transaction, (hash) =>
+        connectorSubmission(hash, preparedSubmissions.get(preparedKey(network, walletName, hash)), Date.now()));
+    } finally {
+      const hash = hashOrNull(transaction);
+      if (hash) preparedSubmissions.delete(preparedKey(network, walletName, hash));
+    }
   });
 }
 
@@ -1201,13 +1355,12 @@ export async function activityGet(
   const store = new IdbSyncStateStore();
   const submissions = await loadSubmissions(store, network.id, walletName);
   const { entries: merged, prune } = mergeSubmissions(
-    deriveActivity(entries, ownAddress),
+    deriveActivity(withoutUnsentRejections(entries, submissions), ownAddress),
     submissions,
     Date.now(),
   );
   if (prune.length > 0) {
-    const kept = submissions.filter((tx) => !prune.includes(tx.hash));
-    await saveSubmissions(store, network.id, walletName, kept).catch(() => {});
+    await forgetSubmissions(store, network.id, walletName, prune).catch(() => {});
   }
   return serializeActivity(merged);
 }

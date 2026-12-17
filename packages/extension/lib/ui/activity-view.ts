@@ -203,12 +203,18 @@ export function activityRowView(
       break;
     }
     case 'dust': {
-      // Nothing but DUST moved. If the wallet spent DUST, the transaction was a
-      // fee it paid (a contract call, typically); otherwise it registered NIGHT.
+      // Nothing but DUST moved. The wallet's own record says when it changed its
+      // DUST generation. Without one, spent DUST means a fee it paid (a contract
+      // call, typically), and anything else a registration.
       // No amount either way: dustDelta compares initial values, so it misses the
       // DUST generated since and reads positive for most fees, and the indexer's
       // reported fee is not a real figure.
-      title = entry.paidFee ? t('activity_networkFeePaid') : t('activity_dustRegistration', [labels.dust]);
+      title =
+        entry.dustAction === 'deregister'
+          ? t('activity_dustDeregistration', [labels.dust])
+          : entry.dustAction === 'register' || !entry.paidFee
+            ? t('activity_dustRegistration', [labels.dust])
+            : t('activity_networkFeePaid');
       break;
     }
   }
