@@ -24,7 +24,7 @@ import { preseedControl } from '../../lib/ui/preseed-control';
 import { buildDiagnosticsReport } from '../../lib/ui/diagnostics-report';
 import type { Screen } from './navigation';
 
-// Inactivity timeout options. `null` is demo mode (never locks). Kept here (UI
+// Inactivity timeout options. `null` is "Never lock". Kept here (UI
 // presentation) rather than imported from the background auto-lock module.
 const AUTO_LOCK_CHOICES: ReadonlyArray<{ value: string; minutes: number | null; labelKey: MessageKey }> = [
   { value: '1', minutes: 1, labelKey: 'settings_autoLock1Minute' },
