@@ -170,6 +170,13 @@ export class IndexerClient {
     return result.dustGenerationStatus;
   }
 
+  /** Whether the Cardano stake key behind `cardanoRewardAddress` is registered
+   *  to generate DUST to `dustAddress` (bech32m). */
+  async stakeKeyGeneratesTo(cardanoRewardAddress: string, dustAddress: string): Promise<boolean> {
+    const statuses = await this.getDustGenerationStatus([cardanoRewardAddress]);
+    return statuses.some((status) => status.registered && status.dustAddress === dustAddress);
+  }
+
   async connect(viewingKey: string): Promise<string> {
     const query = `mutation ($viewingKey: ViewingKey!) { connect(viewingKey: $viewingKey) }`;
     const result = await this.query<{ connect: string }>(query, { viewingKey });

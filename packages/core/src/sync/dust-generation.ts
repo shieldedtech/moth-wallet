@@ -64,6 +64,38 @@ export interface DustGenerationInput {
   now: Date;
 }
 
+/** How a wallet's DUST cap divides between its own NIGHT and NIGHT held elsewhere. */
+export interface DustGenerationSources {
+  /** Null when the wallet holds no NIGHT and none of the cap is its own. */
+  wallet: {cap: bigint; held: bigint; registered: bigint} | null;
+  /** Every outside contributor together: the chain data cannot tell them apart. */
+  external: {cap: bigint};
+}
+
+/**
+ * NIGHT of the wallet's own whose generation records exist. `designated` counts
+ * every generating coin, so anything past the registered NIGHT is generated
+ * from elsewhere.
+ */
+export function walletGeneratingNight(generation: Pick<DustGeneration, 'designated' | 'registeredNight'>): bigint {
+  return generation.designated < generation.registeredNight ? generation.designated : generation.registeredNight;
+}
+
+/**
+ * The per-source split of the cap, or null when all of it is the wallet's own.
+ * `heldNight` is the wallet's whole unshielded NIGHT balance, registered or not.
+ */
+export function dustGenerationSources(generation: DustGeneration, heldNight: bigint): DustGenerationSources | null {
+  if (generation.externalLimit <= 0n) return null;
+  return {
+    wallet:
+      heldNight > 0n || generation.walletLimit > 0n
+        ? {cap: generation.walletLimit, held: heldNight, registered: generation.registeredNight}
+        : null,
+    external: {cap: generation.externalLimit},
+  };
+}
+
 const sum = (values: ReadonlyArray<bigint>): bigint => values.reduce((total, v) => total + v, 0n);
 
 const latest = (dates: ReadonlyArray<Date | null>): Date | null =>
