@@ -98,6 +98,7 @@ export {
   buildTransferTransaction, estimateTransferFee, submitFinalizedTransaction,
   designateForDust, designateForDustWithKeys, estimateDustRegistration,
   dedesignateFromDust, dedesignateFromDustWithKeys,
+  buildDustRegistration, buildDustDeregistration,
   listNightUtxos,
   // Transactions travel as version-stamped handles; these read hashes and bytes
   // through the ledger version the wallets are acting at.

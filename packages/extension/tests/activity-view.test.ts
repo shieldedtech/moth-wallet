@@ -222,6 +222,20 @@ describe('activityRowView', () => {
     expect(view.tone).toBe('negative');
   });
 
+  it('names a deregistration the wallet submitted, pending or applied with its fee paid', () => {
+    const pending = activityRowView(entry({ kind: 'dust', pending: true, dustAction: 'deregister' }), labels, { now: NOW });
+    const applied = activityRowView(entry({ kind: 'dust', paidFee: true, dustAction: 'deregister' }), labels, { now: NOW });
+
+    expect(pending.title).toBe('tDUST deregistration');
+    expect(applied.title).toBe('tDUST deregistration');
+  });
+
+  it('names a registration the wallet submitted even when it spent DUST', () => {
+    const view = activityRowView(entry({ kind: 'dust', paidFee: true, dustAction: 'register' }), labels, { now: NOW });
+
+    expect(view.title).toBe('tDUST registration');
+  });
+
   it('never shows a DUST delta as an amount on a registration', () => {
     const view = activityRowView(entry({ kind: 'dust', dustDelta: 5n }), labels, { now: NOW });
 
