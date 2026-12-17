@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BlockfrostIoKeyError,
   BlockfrostKeyMissingError,
   CardanoKeysUnavailableError,
   deriveCardanoAddresses,
@@ -59,6 +60,13 @@ describe('withCardanoSession', () => {
     await expect(
       withCardanoSession(MNEMONIC, resolveCardanoNetwork('preview'), async () => 'unreachable'),
     ).rejects.toBeInstanceOf(BlockfrostKeyMissingError);
+  });
+
+  it('refuses a blockfrost.io project id for another host before touching the network', async () => {
+    const config = resolveCardanoNetwork('preview', { blockfrostProjectId: `preview${'0'.repeat(32)}` });
+    await expect(
+      withCardanoSession(MNEMONIC, config, async () => 'unreachable'),
+    ).rejects.toBeInstanceOf(BlockfrostIoKeyError);
   });
 });
 

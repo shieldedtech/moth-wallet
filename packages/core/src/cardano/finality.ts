@@ -1,4 +1,4 @@
-import type { CardanoNetworkConfig } from './network.js';
+import { isBlockfrostIoKeyForOtherHost, type CardanoNetworkConfig } from './network.js';
 
 /**
  * How long after a Cardano registration confirms before Midnight will act on it.
@@ -28,6 +28,8 @@ export async function fetchTxBlockTime(
   txHash: string,
 ): Promise<number | null> {
   if (!config.blockfrostProjectId) return null;
+  // Never sent where it cannot work; the session read that precedes this reports why.
+  if (isBlockfrostIoKeyForOtherHost(config.blockfrostUrl, config.blockfrostProjectId)) return null;
   try {
     const response = await fetch(`${config.blockfrostUrl}/txs/${txHash}`, {
       headers: { project_id: config.blockfrostProjectId },

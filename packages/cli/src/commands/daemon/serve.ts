@@ -32,9 +32,8 @@ import {
   mnemonicToSeed,
 } from '@shieldedtech/moth-wallet';
 import {
-  CardanoNetworkUnavailableError,
   dustAddressBytes,
-  loadCardanoConfig,
+  loadCardanoConfigOrReason,
   parseAda,
   parseCnight,
   resolveActiveCardanoKey,
@@ -179,13 +178,10 @@ export default class DaemonServe extends BaseCommand {
     //
     // A hex-seed wallet has no mnemonic and never will; `cardanoMnemonic` stays
     // null and the cardano* verbs refuse with that reason. A network with no
-    // Cardano pair leaves the capability out, and those verbs refuse cleanly.
-    let cardanoConfig: CardanoNetworkConfig | null = null;
-    try {
-      cardanoConfig = await loadCardanoConfig(this.storage, network.id);
-    } catch (err) {
-      if (!(err instanceof CardanoNetworkUnavailableError)) throw err;
-    }
+    // Cardano pair, or a refused Cardano API URL, leaves the capability out:
+    // those verbs refuse cleanly and Midnight still starts.
+    const cardanoLoad = await loadCardanoConfigOrReason(this.storage, network.id);
+    const cardanoConfig: CardanoNetworkConfig | null = cardanoLoad.config;
     const phrase = await this.walletManager.exportPhrase(walletName, passphrase);
     let cardanoMnemonic: string | null = phrase.kind === 'mnemonic' ? phrase.value : null;
     // Imported accounts' phrases, decrypted now so the daemon need not keep the passphrase.
@@ -204,10 +200,10 @@ export default class DaemonServe extends BaseCommand {
       cardanoDustAddress = bech32 ? dustAddressBytes(bech32) : '';
     }
     process.stderr.write(
-      !cardanoConfig
-        ? `[daemon-serve] Cardano unavailable — ${network.id} has no Cardano network\n`
+      cardanoLoad.config === null
+        ? `[daemon-serve] Cardano unavailable — ${cardanoLoad.unavailable}\n`
         : cardanoMnemonic || cardanoImported.size > 0
-          ? `[daemon-serve] Cardano enabled on ${cardanoConfig.network}\n`
+          ? `[daemon-serve] Cardano enabled on ${cardanoLoad.config.network}\n`
           : '[daemon-serve] Cardano unavailable — wallet has no mnemonic (hex-seed import)\n',
     );
 

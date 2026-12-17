@@ -11,6 +11,7 @@ import {
   serverProver,
   type NetworkConfig,
 } from '@shieldedtech/moth-wallet/types/network';
+import { isCardanoApiUrlAllowed } from '@shieldedtech/moth-wallet/cardano/network';
 import type { ExtensionSettings, NetworkEndpoints, NodeAuthHeader } from '../messaging/protocol';
 
 const SETTINGS_KEY = 'settings';
@@ -37,20 +38,53 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   // until the user supplies a Blockfrost project id.
   blockfrostProjectId: null,
   blockfrostProjectIds: {},
+  blockfrostUrls: {},
   blockfrostUrl: null,
   cnightPolicyId: null,
   cnightAssetName: null,
 };
 
-/** Per-network Blockfrost ids, dropping anything that is not a usable string. */
-function parseProjectIds(value: unknown): Record<string, string> {
+/** A per-Cardano-network map, dropping unknown networks and unusable values. */
+function parsePerCardanoNetwork(
+  value: unknown,
+  parse: (entry: unknown) => string | null,
+): Record<string, string> {
   if (!value || typeof value !== 'object') return {};
   const out: Record<string, string> = {};
-  for (const [network, id] of Object.entries(value as Record<string, unknown>)) {
-    const trimmed = parseOptionalText(id);
-    if (trimmed && ['Mainnet', 'Preprod', 'Preview'].includes(network)) out[network] = trimmed;
+  for (const [network, entry] of Object.entries(value as Record<string, unknown>)) {
+    const parsed = parse(entry);
+    if (parsed && ['Mainnet', 'Preprod', 'Preview'].includes(network)) out[network] = parsed;
   }
   return out;
+}
+
+/**
+ * A Blockfrost-compatible base URL, or null. Rejected here so a typo falls
+ * back to the default endpoint: a stored URL that core refuses would make
+ * every Cardano read throw.
+ */
+function parseBlockfrostUrl(value: unknown): string | null {
+  const text = parseOptionalText(value);
+  if (!text) return null;
+  const url = text.replace(/\/+$/, '');
+  return isCardanoApiUrlAllowed(url) ? url : null;
+}
+
+/**
+ * Where Cardano reads go for one Cardano network, and the credential sent
+ * there. The per-network values win; the legacy single ones are the fallback.
+ */
+export function blockfrostEndpointFor(
+  settings: Pick<
+    ExtensionSettings,
+    'blockfrostUrls' | 'blockfrostUrl' | 'blockfrostProjectIds' | 'blockfrostProjectId'
+  >,
+  cardanoNetwork: string,
+): { url: string | null; projectId: string | null } {
+  return {
+    url: settings.blockfrostUrls[cardanoNetwork] ?? settings.blockfrostUrl,
+    projectId: settings.blockfrostProjectIds[cardanoNetwork] ?? settings.blockfrostProjectId,
+  };
 }
 
 /** Trim to a non-empty string, or null. Used for every optional Cardano field. */
@@ -132,8 +166,9 @@ export async function getSettings(): Promise<ExtensionSettings> {
     preseedWarming: saved?.preseedWarming === true,
     developerMode: saved?.developerMode === true,
     blockfrostProjectId: parseOptionalText(saved?.blockfrostProjectId),
-    blockfrostProjectIds: parseProjectIds(saved?.blockfrostProjectIds),
-    blockfrostUrl: parseOptionalText(saved?.blockfrostUrl),
+    blockfrostProjectIds: parsePerCardanoNetwork(saved?.blockfrostProjectIds, parseOptionalText),
+    blockfrostUrls: parsePerCardanoNetwork(saved?.blockfrostUrls, parseBlockfrostUrl),
+    blockfrostUrl: parseBlockfrostUrl(saved?.blockfrostUrl),
     cnightPolicyId: parseOptionalText(saved?.cnightPolicyId),
     cnightAssetName:
       // Distinct from the others: the testnet cNIGHT token has an EMPTY asset

@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCardanoConfig } from '../../../src/cardano/config.js';
+import { loadCardanoConfig, loadCardanoConfigOrReason } from '../../../src/cardano/config.js';
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../../src');
 
@@ -94,6 +94,38 @@ describe('loadCardanoConfig', () => {
  * Cardano multiplatform library, so `datum.ts` is fine to reach WASM and these
  * two are not.
  */
+describe('loadCardanoConfigOrReason', () => {
+  afterEach(() => {
+    delete process.env.MOTH_BLOCKFROST_URL;
+  });
+
+  it('returns the config when Cardano is available', async () => {
+    const result = await loadCardanoConfigOrReason(storageOf({}), 'preprod');
+    expect(result.config?.network).toBe('Preprod');
+  });
+
+  it('says why when the Midnight network has no Cardano pair', async () => {
+    await expect(loadCardanoConfigOrReason(storageOf({}), 'undeployed')).resolves.toEqual({
+      config: null,
+      unavailable: 'undeployed has no Cardano network',
+    });
+  });
+
+  // A saved plain-http URL to another machine must cost Cardano, not stop a daemon from starting.
+  it('says why when the stored API URL is refused, without the URL', async () => {
+    const url = 'http://192.168.1.10:3000/api/v0';
+    const result = await loadCardanoConfigOrReason(storageOf({ 'config/blockfrost-url': url }), 'preprod');
+    expect(result.config).toBeNull();
+    expect('unavailable' in result && result.unavailable).toMatch(/https:\/\//);
+    expect(JSON.stringify(result)).not.toContain('192.168');
+  });
+
+  it('still throws anything else', async () => {
+    const storage = storageOf({ 'config/cnight-policy-id': 'not-hex' });
+    await expect(loadCardanoConfigOrReason(storage, 'preprod')).rejects.toThrow(/cNIGHT policy id/);
+  });
+});
+
 describe('service-worker-safe subpaths', () => {
   it.each(['cardano/network.ts', 'cardano/config.ts'])('%s does not import Lucid', relPath => {
     const source = readFileSync(resolve(SRC, relPath), 'utf-8');

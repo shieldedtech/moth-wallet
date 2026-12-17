@@ -9,10 +9,10 @@ import { dustAuthUnit, dustValidatorAddress } from '../../../src/cardano/bluepri
 import { buildDustMappingDatum, encodeDustMappingDatum } from '../../../src/cardano/datum.js';
 import { resolveCardanoNetwork } from '../../../src/cardano/network.js';
 import { findRegistrations } from '../../../src/cardano/registration.js';
-import { BlockfrostKeyMissingError, type CardanoSession } from '../../../src/cardano/session.js';
+import { BlockfrostIoKeyError, BlockfrostKeyMissingError, type CardanoSession } from '../../../src/cardano/session.js';
 import { NetworkError } from '../../../src/types/errors.js';
 
-const CONFIG = resolveCardanoNetwork('mainnet', { blockfrostProjectId: 'mainnetTestProject' });
+const CONFIG = resolveCardanoNetwork('mainnet', { blockfrostProjectId: 'blockfrost1testproject' });
 const OURS = '070c2f801567402df8e4e630ed3819e1c29219d1d918266758e3a063';
 const DUST = '738d7ea6be572e69fd7d6f943d86f4521a1ca7ddf1160f1d93c820a86712692422';
 
@@ -43,7 +43,7 @@ function fakeBlockfrost(rows: readonly BlockfrostUtxo[]) {
   const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     requests.push(url.pathname + url.search);
-    expect((init?.headers as Record<string, string>).project_id).toBe('mainnetTestProject');
+    expect((init?.headers as Record<string, string>).project_id).toBe('blockfrost1testproject');
     const count = Number(url.searchParams.get('count'));
     const page = Number(url.searchParams.get('page'));
     return Response.json(rows.slice((page - 1) * count, page * count));
@@ -105,6 +105,23 @@ describe('fetchUtxosWithUnit', () => {
       BlockfrostKeyMissingError,
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a blockfrost.io project id to another host', async () => {
+    const { fetchMock } = fakeBlockfrost([]);
+    const config = resolveCardanoNetwork('mainnet', { blockfrostProjectId: `mainnet${'0'.repeat(32)}` });
+    await expect(fetchUtxosWithUnit(config, 'addr1test', 'unit')).rejects.toBeInstanceOf(BlockfrostIoKeyError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // A provider may carry the key in its hostname, so the URL stays out of errors.
+  it('leaves the URL out of an unreachable-provider error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    }));
+    const error = await fetchUtxosWithUnit(CONFIG, 'addr1test', 'unit').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NetworkError);
+    expect((error as Error).message).not.toContain('dmtr.host');
   });
 });
 

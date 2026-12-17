@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CNIGHT_FINALITY_SECONDS,
   describeCountdown,
+  fetchTxBlockTime,
   finalityCountdown,
 } from '../../../src/cardano/finality.js';
+import { resolveCardanoNetwork } from '../../../src/cardano/network.js';
 import { dustAddressBytes } from '../../../src/cardano/registration.js';
 
 describe('CNIGHT_FINALITY_SECONDS', () => {
@@ -79,5 +81,18 @@ describe('dustAddressBytes', () => {
 
   it('refuses something that is not an address at all', () => {
     expect(() => dustAddressBytes('not-an-address')).toThrow();
+  });
+});
+
+describe('fetchTxBlockTime', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('does not send a blockfrost.io project id to another host', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ block_time: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const config = resolveCardanoNetwork('preprod', { blockfrostProjectId: `preprod${'0'.repeat(32)}` });
+
+    await expect(fetchTxBlockTime(config, 'ab'.repeat(32))).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

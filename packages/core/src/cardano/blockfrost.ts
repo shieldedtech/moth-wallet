@@ -1,7 +1,7 @@
 import type { UTxO } from '@lucid-evolution/lucid';
 import { NetworkError } from '../types/errors.js';
 import type { CardanoNetworkConfig } from './network.js';
-import { BlockfrostKeyMissingError } from './session.js';
+import { requireCardanoApiKey } from './session.js';
 
 /** The fields of a Blockfrost address UTXO that moth reads. */
 export interface BlockfrostUtxo {
@@ -65,8 +65,7 @@ async function fetchPage(
   path: string,
   page: number,
 ): Promise<BlockfrostUtxo[]> {
-  const projectId = config.blockfrostProjectId;
-  if (!projectId) throw new BlockfrostKeyMissingError();
+  const projectId = requireCardanoApiKey(config);
   const url = `${config.blockfrostUrl}${path}?count=${PAGE_SIZE}&page=${page}`;
 
   for (let attempt = 0; ; attempt += 1) {
@@ -74,7 +73,8 @@ async function fetchPage(
     try {
       response = await fetch(url, { headers: { project_id: projectId } });
     } catch (err) {
-      throw new NetworkError(`Could not reach Blockfrost at ${config.blockfrostUrl}.`, err);
+      // No URL in the message: a provider may carry the key in its hostname.
+      throw new NetworkError('Could not reach the Cardano API.', err);
     }
     // Blockfrost answers 404 for an address it has never seen, which holds nothing.
     if (response.status === 404) return [];
@@ -83,10 +83,10 @@ async function fetchPage(
       continue;
     }
     if (!response.ok) {
-      throw new NetworkError(`Blockfrost answered ${response.status} while listing UTXOs.`);
+      throw new NetworkError(`The Cardano API answered ${response.status} while listing UTXOs.`);
     }
     const body: unknown = await response.json();
-    if (!Array.isArray(body)) throw new NetworkError('Blockfrost returned an unexpected UTXO page.');
+    if (!Array.isArray(body)) throw new NetworkError('The Cardano API returned an unexpected UTXO page.');
     return body as BlockfrostUtxo[];
   }
 }
