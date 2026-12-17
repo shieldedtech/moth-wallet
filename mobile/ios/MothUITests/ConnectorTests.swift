@@ -156,7 +156,9 @@ func tap(_ button: XCUIElement, until result: XCUIElement, within timeout: TimeI
         if result.waitForExistence(timeout: 5) { return true }
         let left = deadline.timeIntervalSinceNow
         guard left > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: tappable, object: nil)], timeout: left) == .completed else { break }
-        if result.exists { return true }
+        // The button re-enables in the update that presents the result, which can reach the
+        // accessibility tree a moment later; allow for that before taking the tap as lost.
+        if result.waitForExistence(timeout: 2) { return true }
     }
     return result.exists
 }
