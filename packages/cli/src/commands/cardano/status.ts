@@ -1,5 +1,6 @@
 import { CardanoCommand, cardanoFlags } from '../../cardano-command.js';
 import { getPassphrase } from '../../adapters/passphrase.js';
+import { dustGenerationScalars } from '../../formatters/dust-generation.js';
 import { formatCnight, readCardanoDustStatus } from '@shieldedtech/moth-wallet/cardano';
 
 export default class CardanoStatus extends CardanoCommand {
@@ -57,9 +58,9 @@ export default class CardanoStatus extends CardanoCommand {
       registrationUtxo: status.registrationUtxo
         ? `${status.registrationUtxo.txHash}#${status.registrationUtxo.outputIndex}`
         : null,
-      // Null while the Midnight side has not yet observed the Cardano
-      // registration. That is the normal state for the first few minutes.
-      dustGeneration: status.generation,
+      // Scalars instead of the indexer's generation object, which text output
+      // rendered as "[object Object]".
+      ...dustGenerationScalars(status.generation),
       mappingValidator: status.mappingValidatorAddress,
     });
   }
