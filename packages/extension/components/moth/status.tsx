@@ -79,7 +79,7 @@ export function DetailCard({
   footnote,
   total,
 }: {
-  rows: Array<{ label: string; value: ReactNode; sub?: string; mono?: boolean; error?: boolean }>;
+  rows: Array<{ label: string; value: ReactNode; sub?: ReactNode; mono?: boolean; error?: boolean }>;
   footnote?: string;
   total?: { label: string; value: string };
 }) {

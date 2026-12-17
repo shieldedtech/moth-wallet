@@ -405,6 +405,11 @@ interface ProtocolMap {
    *  registered" when registration reports nothing to do. */
   dustNightCoins(): NightCoinRow[];
 
+  /** Whether this account's own Cardano stake key registers cNIGHT to this
+   *  wallet's DUST address. False when that cannot be established, including on
+   *  networks with no Cardano pairing. */
+  dustCardanoSource(): { managedOnCardano: boolean };
+
   /** Clear the node-relay backoff so the next dial reaches the wire at once,
    *  instead of waiting out the current window ("Retry now"). */
   relayRetry(): RelayState | null;
