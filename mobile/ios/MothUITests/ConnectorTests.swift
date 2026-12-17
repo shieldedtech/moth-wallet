@@ -144,6 +144,18 @@ func tap(_ button: XCUIElement, until result: XCUIElement, attempts: Int = 3) {
     XCTFail("\(result) never appeared after tapping \(button) \(attempts) times")
 }
 
+/// Taps `button` until its action starts: the button disables while the app is busy, or `result`
+/// appears. A result that takes longer than a retry, behind Face ID or the prover, is not taken
+/// for a lost tap, so the action never runs twice.
+func tapUntilStarted(_ button: XCUIElement, result: XCUIElement, attempts: Int = 3) {
+    let started = NSPredicate { _, _ in result.exists || (button.exists && !button.isEnabled) }
+    for attempt in 0..<attempts {
+        if attempt == 0 || (!result.exists && button.exists && button.isEnabled && button.isHittable) { button.tap() }
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: started, object: nil)], timeout: 5) == .completed { return }
+    }
+    XCTFail("\(button) never started after \(attempts) taps")
+}
+
 extension XCUIElement {
     func waitForEnabled(timeout: TimeInterval) -> Bool {
         let predicate = NSPredicate(format: "exists == true AND enabled == true")

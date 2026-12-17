@@ -44,7 +44,12 @@ struct RootView: View {
 
 private struct EngineView: UIViewRepresentable {
     let engine: Engine
-    func makeUIView(context: Context) -> UIView { engine.webView }
+    func makeUIView(context: Context) -> UIView {
+        // Never shown, so keep it out of the accessibility tree: its elements live in its
+        // WebContent process, which neither VoiceOver nor a UI test query should depend on.
+        engine.webView.accessibilityElementsHidden = true
+        return engine.webView
+    }
     func updateUIView(_ view: UIView, context: Context) {}
 }
 

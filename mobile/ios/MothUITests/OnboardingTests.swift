@@ -23,11 +23,11 @@ final class OnboardingTests: XCTestCase {
 
         // Registering DUST reaches the prover before anything else; an empty wallet then has
         // nothing to register, so this message proves the prover answered.
-        app.buttons["Generate DUST from NIGHT"].tap()
         let register = app.buttons["Register NIGHT for DUST"]
+        tap(app.buttons["Generate DUST from NIGHT"], until: register)
         XCTAssertTrue(register.waitForEnabled(timeout: 180), "synced")
-        register.tap()
         let nothing = app.staticTexts["This account has no NIGHT to register."]
+        tapUntilStarted(register, result: nothing)
         XCTAssertTrue(nothing.waitForExistence(timeout: 60), "prover reachable, nothing to register")
         app.alerts.buttons["OK"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
