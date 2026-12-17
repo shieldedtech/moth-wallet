@@ -35,7 +35,7 @@ import {
 import type { CardanoSession } from '../../../src/cardano/session.js';
 import { readCardanoDustStatus } from '../../../src/cardano/status.js';
 
-const CONFIG = resolveCardanoNetwork('mainnet', { blockfrostProjectId: 'mainnetTestProject' });
+const CONFIG = resolveCardanoNetwork('mainnet', { blockfrostProjectId: 'blockfrost1testproject' });
 const TESTNET_CONFIG = resolveCardanoNetwork('preview');
 
 // Mainnet's deployment of the cNIGHT-generates-DUST validator, and testnet's

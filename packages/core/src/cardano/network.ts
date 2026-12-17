@@ -138,11 +138,10 @@ export function isCardanoApiUrlAllowed(url: string): boolean {
 }
 
 /**
- * A blockfrost.io project id: the network it serves, then 32 letters and digits.
- * The whole shape is matched, not just the prefix, because Demeter does not
- * document its own key format and a valid Demeter key must never be refused.
+ * blockfrost.io project ids start with the network they serve. Demeter keys
+ * start with "blockfrost1", so the prefix alone tells the two apart.
  */
-const BLOCKFROST_IO_PROJECT_ID = /^(mainnet|preprod|preview)[0-9A-Za-z]{32}$/;
+const BLOCKFROST_IO_PROJECT_ID = /^(mainnet|preprod|preview)/;
 
 /**
  * True when `projectId` is a blockfrost.io project id and `url` is not on
@@ -174,7 +173,7 @@ export function resolveCardanoNetwork(
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
   // The URL is not echoed: a provider may carry the key in its hostname.
   if (!isCardanoApiUrlAllowed(blockfrostUrl)) {
-    throw new Error('Demeter URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
+    throw new Error('The Cardano API URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
   }
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;

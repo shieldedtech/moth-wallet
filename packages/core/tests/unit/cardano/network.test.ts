@@ -143,11 +143,15 @@ describe('isBlockfrostIoKeyForOtherHost', () => {
     expect(isBlockfrostIoKeyForOtherHost('https://notblockfrost.io/api/v0', BLOCKFROST_IO_KEY)).toBe(true);
   });
 
-  // Demeter does not document its key format, so only the full blockfrost.io shape counts.
-  it('leaves any key that is not shaped like a blockfrost.io project id alone', () => {
-    for (const key of ['preprodShortKey', `preprod${'0'.repeat(33)}`, `testnet${'0'.repeat(32)}`, 'dmtr_key']) {
-      expect(isBlockfrostIoKeyForOtherHost(DEMETER, key), key).toBe(false);
-    }
+  it('flags any key that starts with a network name, whatever its length', () => {
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, 'preprodShortKey')).toBe(true);
+  });
+
+  it('leaves a Demeter key alone', () => {
+    // Demeter keys start with "blockfrost1"; this one is made up.
+    const demeterKey = `blockfrost1${'q'.repeat(20)}`;
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, demeterKey)).toBe(false);
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, `testnet${'0'.repeat(32)}`)).toBe(false);
   });
 });
 

@@ -111,7 +111,7 @@ export const cardano = {
   cardano_errorNoMnemonic:
     'This account was restored from a hex seed, so it has no Cardano address. Cardano keys come from a recovery phrase.',
   cardano_errorNoBlockfrostKey:
-    'Add a Demeter API key in Settings to read Cardano and submit transactions.',
+    'Add a Cardano API key in Settings to read Cardano and submit transactions.',
   cardano_errorBlockfrostIoKey:
     'This API key is a blockfrost.io project ID, which only blockfrost.io accepts, so it was not sent. Create a Blockfrost port at demeter.run and save its API key in Settings.',
   cardano_errorNoCnight: 'You need at least one cNIGHT to register.',
@@ -172,14 +172,14 @@ export const cardano = {
 
   // Settings
   cardano_settingsSection: 'Cardano',
-  cardano_settingsBlockfrostLabel: 'Demeter API key',
-  cardano_settingsBlockfrostFor: 'Demeter API key for $1',
+  cardano_settingsBlockfrostLabel: 'Cardano API key',
+  cardano_settingsBlockfrostFor: 'Cardano API key for $1',
   cardano_settingsNoNetwork: 'Cardano has no network paired with $1.',
   cardano_settingsBlockfrostHint:
     'Needed to read Cardano and submit cNIGHT transactions. Create a Blockfrost port at demeter.run to get one.',
   cardano_settingsBlockfrostStored: 'Stored. Enter a new key to replace it.',
-  cardano_settingsBlockfrostUrlLabel: 'Demeter API URL',
-  cardano_settingsBlockfrostUrlFor: 'Demeter API URL for $1',
+  cardano_settingsBlockfrostUrlLabel: 'Cardano API URL',
+  cardano_settingsBlockfrostUrlFor: 'Cardano API URL for $1',
   cardano_settingsBlockfrostUrlHint:
     'Leave empty to use Demeter. Any Blockfrost-compatible API works. The API key is sent to this address.',
   cardano_settingsBlockfrostUrlInvalid: 'Not saved. Use an https:// URL; http:// works only for localhost.',

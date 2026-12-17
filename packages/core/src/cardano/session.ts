@@ -44,7 +44,7 @@ export class BlockfrostKeyMissingError extends WalletError {
   constructor() {
     super(
       'INVALID_INPUT',
-      'No Demeter API key configured. Cardano reads and transactions need one.',
+      'No Cardano API key configured. Cardano reads and transactions need one.',
     );
     this.name = 'BlockfrostKeyMissingError';
   }
@@ -140,7 +140,7 @@ export async function withCardanoSession<T>(
     );
   } catch (err) {
     // No URL in the message: a provider may carry the key in its hostname.
-    throw new NetworkError('Could not reach Demeter. Check the URL and API key.', err);
+    throw new NetworkError('Could not reach the Cardano API. Check the URL and API key.', err);
   }
 
   // Must match the index the addresses above were derived at, or the session

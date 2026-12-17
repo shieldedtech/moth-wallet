@@ -62,7 +62,7 @@ type CardanoRow =
 
 const CARDANO_ROWS: CardanoRow[] = [
   { kind: 'cardanoNetwork', label: 'Cardano' },
-  { kind: 'blockfrost', label: 'Demeter' },
+  { kind: 'blockfrost', label: 'Cardano API' },
 ];
 
 export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCardano, onBack }: NetworkProps) {
@@ -151,10 +151,10 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
       // credential by pressing Enter on a blank field is too easy to do by
       // accident, and there is no undo.
       if (value === '') {
-        setMessage('Demeter API key unchanged');
+        setMessage('Cardano API key unchanged');
       } else {
         onSaveCardano({ blockfrostProjectId: value });
-        setMessage('Demeter API key saved');
+        setMessage('Cardano API key saved');
       }
       setEditValue('');
       setEditField(null);
@@ -275,7 +275,7 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
                     {/* Masked: this is a credential, and a TUI sits in a
                         terminal someone may be sharing or recording. */}
                     <TextInput value={editValue} onChange={setEditValue} mask="*"
-                      onSubmit={saveEdit} placeholder="Demeter API key" />
+                      onSubmit={saveEdit} placeholder="Cardano API key" />
                   </Box>
                 )}
               </Box>

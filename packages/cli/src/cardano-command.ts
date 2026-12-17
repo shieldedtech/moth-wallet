@@ -23,7 +23,7 @@ import {
  */
 export const cardanoFlags = {
   'blockfrost-url': Flags.string({
-    description: 'Demeter API base URL override (any Blockfrost-compatible API)',
+    description: 'Cardano API base URL override (any Blockfrost-compatible API; Demeter by default)',
   }),
   'cnight-policy-id': Flags.string({
     description: 'cNIGHT minting policy id override (hex)',
@@ -150,7 +150,7 @@ export abstract class CardanoCommand extends BaseCommand {
     if (!config.blockfrostProjectId) {
       throw new WalletError(
         'INVALID_INPUT',
-        'No Demeter API key configured. Set MOTH_BLOCKFROST_PROJECT_ID, or run '
+        'No Cardano API key configured. Set MOTH_BLOCKFROST_PROJECT_ID, or run '
           + '`moth config set blockfrost-project-id <id>`. Create a Blockfrost port at https://demeter.run to get one.',
       );
     }

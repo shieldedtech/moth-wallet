@@ -1947,7 +1947,7 @@
     "message": "Esta cuenta se restauró desde una semilla hexadecimal, así que no tiene dirección de Cardano. Las claves de Cardano vienen de una frase de recuperación."
   },
   "cardano_errorNoBlockfrostKey": {
-    "message": "Añade una clave de API de Demeter en Ajustes para leer Cardano y enviar transacciones."
+    "message": "Añade una clave de la API de Cardano en Ajustes para leer Cardano y enviar transacciones."
   },
   "cardano_errorBlockfrostIoKey": {
     "message": "Esta clave de API es un ID de proyecto de blockfrost.io, que solo acepta blockfrost.io, así que no se envió. Crea un puerto Blockfrost en demeter.run y guarda su clave de API en Ajustes."
@@ -1977,7 +1977,7 @@
     "message": "Cardano"
   },
   "cardano_settingsBlockfrostLabel": {
-    "message": "Clave de API de Demeter"
+    "message": "Clave de la API de Cardano"
   },
   "cardano_settingsBlockfrostHint": {
     "message": "Necesaria para leer Cardano y enviar transacciones de cNIGHT. Crea un puerto Blockfrost en demeter.run para obtener una."
@@ -2196,7 +2196,7 @@
     "message": "Ahí es donde este cNIGHT ya envía su DUST."
   },
   "cardano_settingsBlockfrostFor": {
-    "message": "Clave de API de Demeter para $1"
+    "message": "Clave de la API de Cardano para $1"
   },
   "cardano_settingsNoNetwork": {
     "message": "No hay ninguna red de Cardano emparejada con $1."
@@ -2316,10 +2316,10 @@
     "message": "No se pudo leer el registro de DUST."
   },
   "cardano_settingsBlockfrostUrlLabel": {
-    "message": "URL de la API de Demeter"
+    "message": "URL de la API de Cardano"
   },
   "cardano_settingsBlockfrostUrlFor": {
-    "message": "URL de la API de Demeter para $1"
+    "message": "URL de la API de Cardano para $1"
   },
   "cardano_settingsBlockfrostUrlHint": {
     "message": "Déjalo vacío para usar Demeter. Sirve cualquier API compatible con Blockfrost. La clave de API se envía a esta dirección."
