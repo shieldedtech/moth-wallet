@@ -161,9 +161,23 @@ jobs:
           xcodebuild build -project Moth.xcodeproj -scheme Moth -configuration Release
           -sdk iphoneos -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO
 
-      # Syncs a fresh wallet on preprod, so it needs the public indexer to be up.
+      # The tests sync fresh wallets on preview and preprod. If either network is down, stop
+      # here, under a step that says so, instead of failing a test that did nothing wrong.
+      - name: Check public networks
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
+
       - name: UI tests
+        id: ui-tests
         run: scripts/ui-test.sh
+
+      # Whether a network went down during the run: a failure with every network still up
+      # is the app or the test.
+      - name: Recheck public networks after a failure
+        if: failure() && steps.ui-tests.outcome == 'failure'
+        continue-on-error: true
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
 
       # One .xcresult bundle per class, with the failure screenshots and logs.
       - name: Upload UI test results
@@ -289,11 +303,21 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on
-      # it. Like the iOS tests, they sync a fresh wallet on preprod, so they need the public
-      # indexer to be up.
+      # Like the iOS tests, these sync a fresh wallet on a public network; see the iOS job.
+      - name: Check public networks
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
+
+      # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on it.
       - name: UI tests
+        id: ui-tests
         run: scripts/ui-test.sh
+
+      - name: Recheck public networks after a failure
+        if: failure() && steps.ui-tests.outcome == 'failure'
+        continue-on-error: true
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
 
       # Screenshot and Gradle reports per failed class, logcat and the emulator log.
       - name: Upload UI test results
