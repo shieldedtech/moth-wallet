@@ -94,6 +94,14 @@ describe('enforceAutoLock', () => {
     expect(await getSession()).toBeNull();
   });
 
+  it('skips the check under "Never lock", however old the activity', async () => {
+    await updateSettings({ autoLockMinutes: null });
+    await recordActivity(Date.now() - 10 * 60_000);
+    await enforceAutoLock();
+    expect(duringUserActivityRead).not.toHaveBeenCalled();
+    expect(await getSession()).not.toBeNull();
+  });
+
   it('does not lock under an approval answered while it reads activity', async () => {
     const { decision, id } = await openApproval();
     duringUserActivityRead.mockImplementationOnce(() => resolveApproval(id, true));

@@ -23,7 +23,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   // they saved — only new ones see this.
   network: 'preprod',
   customEndpoints: null,
-  // A real timeout by default; users opt into "Never (demo mode)" explicitly.
+  // A real timeout by default. "Never lock" (null) is an explicit opt-in: it also
+  // keeps an unlocked wallet syncing, connected to the indexer, with no window open.
   autoLockMinutes: 60,
   // Send-to-name is opt-in: no resolver configured until the user sets one.
   nameResolverUrl: null,
@@ -110,7 +111,7 @@ function parseEndpoints(value: unknown): NetworkEndpoints | null {
 }
 
 /** Accept a stored auto-lock value, tolerating legacy/absent settings.
- *  `null` is a valid, deliberate value (demo mode); `undefined` → default. */
+ *  `null` is a valid, deliberate value ("Never lock"); `undefined` → default. */
 function parseAutoLock(value: unknown): number | null {
   if (value === null) return null;
   return typeof value === 'number' && value > 0 ? value : DEFAULT_SETTINGS.autoLockMinutes;

@@ -44,17 +44,23 @@ function formatText(data: unknown): string {
   return String(data);
 }
 
+/** A nested value would render as "[object Object]" via String(); JSON is the
+ *  only faithful single-line text form for it. */
+function stringifyValue(value: unknown): string {
+  return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
+}
+
 function formatTable(rows: Record<string, unknown>[]): string {
   if (rows.length === 0) return '';
   const keys = Object.keys(rows[0]);
   const widths = keys.map(k =>
-    Math.max(k.length, ...rows.map(r => String(r[k] ?? '').length)),
+    Math.max(k.length, ...rows.map(r => stringifyValue(r[k] ?? '').length)),
   );
 
   const header = keys.map((k, i) => k.padEnd(widths[i])).join('  ');
   const separator = widths.map(w => '-'.repeat(w)).join('  ');
   const body = rows.map(row =>
-    keys.map((k, i) => String(row[k] ?? '').padEnd(widths[i])).join('  '),
+    keys.map((k, i) => stringifyValue(row[k] ?? '').padEnd(widths[i])).join('  '),
   );
 
   return [header, separator, ...body].join('\n');
@@ -63,7 +69,7 @@ function formatTable(rows: Record<string, unknown>[]): string {
 function formatKeyValue(obj: Record<string, unknown>): string {
   const maxKeyLen = Math.max(...Object.keys(obj).map(k => k.length));
   return Object.entries(obj)
-    .map(([key, value]) => `${key.padEnd(maxKeyLen)}  ${String(value)}`)
+    .map(([key, value]) => `${key.padEnd(maxKeyLen)}  ${stringifyValue(value)}`)
     .join('\n');
 }
 
