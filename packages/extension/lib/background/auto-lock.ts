@@ -1,6 +1,6 @@
 // Inactivity auto-lock. The panel reports activity (mount + throttled input);
 // a periodic alarm wakes the service worker to check whether the configured
-// window has elapsed and, if so, locks (handlers.enforceAutoLock). Demo mode
+// window has elapsed and, if so, locks (handlers.enforceAutoLock). "Never lock"
 // (autoLockMinutes === null) never expires and clears the alarm entirely.
 //
 // The alarm is the reliable timer for an MV3 service worker (setTimeout dies
@@ -25,7 +25,7 @@ export const DAPP_ACTIVITY_CEILING = 4;
 // granularity for a security timeout (worst case ~1 min late).
 const CHECK_PERIOD_MINUTES = 1;
 
-/** Options offered in Settings. `null` is demo mode (never locks). */
+/** Options offered in Settings. `null` is "Never lock". */
 export const AUTO_LOCK_OPTIONS: ReadonlyArray<{ value: number | null; label: string }> = [
   { value: 1, label: '1 minute' },
   { value: 5, label: '5 minutes' },
@@ -36,7 +36,7 @@ export const AUTO_LOCK_OPTIONS: ReadonlyArray<{ value: number | null; label: str
 ];
 
 /**
- * Pure expiry test. Never expires in demo mode or before any activity. Expires
+ * Pure expiry test. Never expires under "Never lock" or before any activity. Expires
  * once the window passes with no activity at all, or once the user has done
  * nothing for `DAPP_ACTIVITY_CEILING` windows, however busy a dApp has been.
  */
@@ -77,7 +77,7 @@ export async function getLastUserActivity(): Promise<number | null> {
   return typeof value === 'number' ? value : null;
 }
 
-/** Arm (or, for demo mode, clear) the periodic check alarm. Idempotent. */
+/** Arm (or, for "Never lock", clear) the periodic check alarm. Idempotent. */
 export function armAutoLock(autoLockMinutes: number | null): void {
   if (autoLockMinutes === null || autoLockMinutes <= 0) {
     void browser.alarms.clear(AUTO_LOCK_ALARM);
