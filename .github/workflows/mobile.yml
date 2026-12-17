@@ -81,10 +81,14 @@ jobs:
     # Pinned image: the Xcode and simulator runtimes come from it.
     runs-on: macos-15
     timeout-minutes: 60
-    # The image defaults to Xcode 16.4 but ui-test.sh picks its newest simulator, iOS 26.2;
-    # Xcode 16.4's XCTest can't hit-test iOS 26 menus, so use the Xcode that matches it.
+    # The image defaults to Xcode 16.4, whose XCTest can't hit-test iOS 26 menus, so use the
+    # Xcode that matches the simulator. The simulator is pinned too: left to itself,
+    # ui-test.sh takes the newest runtime, which changes whenever the image does. Move these
+    # three together, on purpose.
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      SIMULATOR: iPhone 17 Pro
+      SIMULATOR_OS: '26.2'
     defaults:
       run:
         working-directory: mobile/ios
