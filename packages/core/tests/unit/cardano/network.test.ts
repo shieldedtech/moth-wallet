@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CARDANO_NETWORKS,
+  CardanoApiUrlRefusedError,
   CardanoNetworkUnavailableError,
   cardanoNetworkFor,
   cnightUnit,
@@ -95,7 +96,7 @@ describe('resolveCardanoNetwork', () => {
   // The key travels with every request, so a typo must not send it in the clear.
   it('rejects plain http to another machine without echoing the URL', () => {
     const url = 'http://cardano-preview.example/api/v0';
-    expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: url })).toThrow(/https:\/\//);
+    expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: url })).toThrow(CardanoApiUrlRefusedError);
     expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: url })).not.toThrow(/example/);
   });
 

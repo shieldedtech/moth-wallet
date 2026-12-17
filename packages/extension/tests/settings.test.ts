@@ -121,6 +121,15 @@ describe('extension settings', () => {
       expect(next.blockfrostUrls).toEqual({ Preprod: 'http://localhost:3000/api/v0' });
     });
 
+    // Read wherever a network has no URL of its own, so it must pass the same check.
+    it('drops a legacy single URL that core would refuse', async () => {
+      await fakeBrowser.storage.local.set({ settings: { blockfrostUrl: 'http://cardano.example/api/v0' } });
+      expect((await getSettings()).blockfrostUrl).toBeNull();
+
+      await fakeBrowser.storage.local.set({ settings: { blockfrostUrl: `${demeter}/` } });
+      expect((await getSettings()).blockfrostUrl).toBe(demeter);
+    });
+
     it('uses the URL and project id of the network asked for', () => {
       const settings = {
         ...DEFAULT_SETTINGS,

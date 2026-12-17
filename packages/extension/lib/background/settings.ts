@@ -168,7 +168,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
     blockfrostProjectId: parseOptionalText(saved?.blockfrostProjectId),
     blockfrostProjectIds: parsePerCardanoNetwork(saved?.blockfrostProjectIds, parseOptionalText),
     blockfrostUrls: parsePerCardanoNetwork(saved?.blockfrostUrls, parseBlockfrostUrl),
-    blockfrostUrl: parseOptionalText(saved?.blockfrostUrl),
+    blockfrostUrl: parseBlockfrostUrl(saved?.blockfrostUrl),
     cnightPolicyId: parseOptionalText(saved?.cnightPolicyId),
     cnightAssetName:
       // Distinct from the others: the testnet cNIGHT token has an EMPTY asset

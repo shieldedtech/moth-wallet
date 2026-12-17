@@ -354,7 +354,12 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
               setBlockfrostUrlInvalid(false);
             }}
             onBlur={() => void saveBlockfrostUrl()}
-            placeholder={cardanoNetwork ? resolveCardanoNetwork(settings.network).blockfrostUrl : undefined}
+            // The legacy single URL applies when this network has none of its own.
+            placeholder={
+              cardanoNetwork
+                ? (settings.blockfrostUrl ?? resolveCardanoNetwork(settings.network).blockfrostUrl)
+                : undefined
+            }
             aria-label={t('cardano_settingsBlockfrostUrlLabel')}
             aria-invalid={blockfrostUrlInvalid || undefined}
           />

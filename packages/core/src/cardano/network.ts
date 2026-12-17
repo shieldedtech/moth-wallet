@@ -100,6 +100,17 @@ export class CardanoNetworkUnavailableError extends Error {
 }
 
 /**
+ * Thrown when the Cardano API URL breaks the https rule. The URL is left out of
+ * the message because a provider can carry the key in its hostname.
+ */
+export class CardanoApiUrlRefusedError extends Error {
+  constructor() {
+    super('The Cardano API URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
+    this.name = 'CardanoApiUrlRefusedError';
+  }
+}
+
+/**
  * Deployment overrides. Note what is absent: the Cardano network itself, which
  * is derived from the Midnight network and must not be selectable.
  */
@@ -171,10 +182,7 @@ export function resolveCardanoNetwork(
   const base = DEFAULTS[network];
 
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
-  // The URL is not echoed: a provider may carry the key in its hostname.
-  if (!isCardanoApiUrlAllowed(blockfrostUrl)) {
-    throw new Error('The Cardano API URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
-  }
+  if (!isCardanoApiUrlAllowed(blockfrostUrl)) throw new CardanoApiUrlRefusedError();
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;
   assertHex(cnightPolicyId, 'cNIGHT policy id');

@@ -1,5 +1,7 @@
 import type { StorageAdapter } from '../storage/adapter.js';
 import {
+  CardanoApiUrlRefusedError,
+  CardanoNetworkUnavailableError,
   cardanoNetworkFor,
   resolveCardanoNetwork,
   type CardanoNetworkConfig,
@@ -73,4 +75,24 @@ export async function loadCardanoConfig(
     cnightPolicyId: overrides.cnightPolicyId ?? (await persisted('cnight-policy-id')),
     cnightAssetName: overrides.cnightAssetName ?? (await persisted('cnight-asset-name')),
   });
+}
+
+/**
+ * The Cardano config, or why Cardano is off: the Midnight network has no
+ * Cardano pair, or the configured API URL breaks the https rule. Either way
+ * the caller carries on without Cardano; any other failure is thrown.
+ */
+export async function loadCardanoConfigOrReason(
+  storage: Pick<StorageAdapter, 'read'>,
+  midnightNetworkId: string,
+): Promise<{ config: CardanoNetworkConfig } | { config: null; unavailable: string }> {
+  try {
+    return { config: await loadCardanoConfig(storage, midnightNetworkId) };
+  } catch (err) {
+    if (err instanceof CardanoNetworkUnavailableError) {
+      return { config: null, unavailable: `${midnightNetworkId} has no Cardano network` };
+    }
+    if (err instanceof CardanoApiUrlRefusedError) return { config: null, unavailable: err.message };
+    throw err;
+  }
 }
