@@ -6,7 +6,11 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { t, type MessageKey } from '../../lib/i18n';
 import { sendMessage, type ExtensionSettings } from '../../lib/messaging/protocol';
 // Pure pairing lookup — no Lucid, safe in the panel bundle.
-import { cardanoNetworkFor, resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
+import {
+  cardanoNetworkFor,
+  isCardanoApiUrlAllowed,
+  resolveCardanoNetwork,
+} from '@shieldedtech/moth-wallet/cardano/network';
 import {
   loadAppearance,
   saveAppearance,
@@ -64,6 +68,7 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
   const [blockfrostDraft, setBlockfrostDraft] = useState('');
   // Shown back, unlike the id: the user has to see which provider is in use.
   const [blockfrostUrlDraft, setBlockfrostUrlDraft] = useState('');
+  const [blockfrostUrlInvalid, setBlockfrostUrlInvalid] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
   // "Clear cache and resync": confirm first, because it discards an hour of
@@ -140,12 +145,15 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
   };
 
   // Per Cardano network, like the id: an endpoint serves one network. Empty
-  // clears the entry, and the background drops a URL it cannot parse, so the
-  // field always shows what is really in force.
+  // clears the entry. A URL core would refuse is not sent, so the stored entry
+  // stays in force and the user is told why.
   const saveBlockfrostUrl = async () => {
     if (!cardanoNetwork) return;
     const { [cardanoNetwork]: _previous, ...others } = settings!.blockfrostUrls;
     const value = blockfrostUrlDraft.trim();
+    const invalid = value !== '' && !isCardanoApiUrlAllowed(value);
+    setBlockfrostUrlInvalid(invalid);
+    if (invalid) return;
     const next = await sendMessage('settingsSet', {
       blockfrostUrls: value === '' ? others : { ...others, [cardanoNetwork]: value },
     });
@@ -341,11 +349,20 @@ export function Settings({ onBack, navigate }: { onBack: () => void; navigate: (
             inputMode="url"
             disabled={!cardanoNetwork}
             value={blockfrostUrlDraft}
-            onChange={(e) => setBlockfrostUrlDraft(e.target.value)}
+            onChange={(e) => {
+              setBlockfrostUrlDraft(e.target.value);
+              setBlockfrostUrlInvalid(false);
+            }}
             onBlur={() => void saveBlockfrostUrl()}
             placeholder={cardanoNetwork ? resolveCardanoNetwork(settings.network).blockfrostUrl : undefined}
             aria-label={t('cardano_settingsBlockfrostUrlLabel')}
+            aria-invalid={blockfrostUrlInvalid || undefined}
           />
+          {blockfrostUrlInvalid && (
+            <span className="block text-[12.5px] text-destructive" role="alert">
+              {t('cardano_settingsBlockfrostUrlInvalid')}
+            </span>
+          )}
         </div>
 
       </Section>

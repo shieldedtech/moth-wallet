@@ -109,6 +109,18 @@ describe('extension settings', () => {
       expect(next.blockfrostUrls).toEqual({});
     });
 
+    // The key goes with every request, so plain http is kept only for this machine.
+    it('keeps plain http only for localhost', async () => {
+      const next = await updateSettings({
+        blockfrostUrls: {
+          Preprod: 'http://localhost:3000/api/v0',
+          Preview: 'http://cardano-preview.example/api/v0',
+        },
+      });
+
+      expect(next.blockfrostUrls).toEqual({ Preprod: 'http://localhost:3000/api/v0' });
+    });
+
     it('uses the URL and project id of the network asked for', () => {
       const settings = {
         ...DEFAULT_SETTINGS,

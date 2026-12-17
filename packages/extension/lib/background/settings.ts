@@ -11,6 +11,7 @@ import {
   serverProver,
   type NetworkConfig,
 } from '@shieldedtech/moth-wallet/types/network';
+import { isCardanoApiUrlAllowed } from '@shieldedtech/moth-wallet/cardano/network';
 import type { ExtensionSettings, NetworkEndpoints, NodeAuthHeader } from '../messaging/protocol';
 
 const SETTINGS_KEY = 'settings';
@@ -59,19 +60,14 @@ function parsePerCardanoNetwork(
 
 /**
  * A Blockfrost-compatible base URL, or null. Rejected here so a typo falls
- * back to the default endpoint: a stored URL that fails to parse would make
+ * back to the default endpoint: a stored URL that core refuses would make
  * every Cardano read throw.
  */
 function parseBlockfrostUrl(value: unknown): string | null {
   const text = parseOptionalText(value);
   if (!text) return null;
   const url = text.replace(/\/+$/, '');
-  try {
-    const { protocol } = new URL(url);
-    return protocol === 'https:' || protocol === 'http:' ? url : null;
-  } catch {
-    return null;
-  }
+  return isCardanoApiUrlAllowed(url) ? url : null;
 }
 
 /**

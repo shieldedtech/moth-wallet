@@ -1,5 +1,3 @@
-import { validateNetworkUrl } from '../types/network.js';
-
 /**
  * Cardano networks the cNIGHT contracts are deployed to. These are Lucid's own
  * network names, spelled exactly as Lucid expects them, so the value can be
@@ -121,6 +119,46 @@ function assertHex(value: string, label: string): void {
   }
 }
 
+/** Hosts a Cardano API may be reached on over plain http: the key never leaves the machine. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+/**
+ * Whether `url` may serve as the Cardano API base URL. The API key travels with
+ * every request, so only https is accepted, except to this machine.
+ */
+export function isCardanoApiUrlAllowed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') return parsed.hostname !== '';
+  return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname);
+}
+
+/**
+ * A blockfrost.io project id: the network it serves, then 32 letters and digits.
+ * The whole shape is matched, not just the prefix, because Demeter does not
+ * document its own key format and a valid Demeter key must never be refused.
+ */
+const BLOCKFROST_IO_PROJECT_ID = /^(mainnet|preprod|preview)[0-9A-Za-z]{32}$/;
+
+/**
+ * True when `projectId` is a blockfrost.io project id and `url` is not on
+ * blockfrost.io, so sending it would hand blockfrost.io's key to another provider.
+ */
+export function isBlockfrostIoKeyForOtherHost(url: string, projectId: string): boolean {
+  if (!BLOCKFROST_IO_PROJECT_ID.test(projectId)) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return true;
+  }
+  return hostname !== 'blockfrost.io' && !hostname.endsWith('.blockfrost.io');
+}
+
 /**
  * Build the effective Cardano config for a Midnight network, applying any
  * overrides on top of the deployment defaults.
@@ -134,7 +172,10 @@ export function resolveCardanoNetwork(
   const base = DEFAULTS[network];
 
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
-  validateNetworkUrl(blockfrostUrl, 'Demeter URL');
+  // The URL is not echoed: a provider may carry the key in its hostname.
+  if (!isCardanoApiUrlAllowed(blockfrostUrl)) {
+    throw new Error('Demeter URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
+  }
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;
   assertHex(cnightPolicyId, 'cNIGHT policy id');

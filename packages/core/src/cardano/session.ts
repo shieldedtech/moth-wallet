@@ -1,6 +1,6 @@
 import type { LucidEvolution } from '@lucid-evolution/lucid';
 import { InvalidInputError, NetworkError, WalletError } from '../types/errors.js';
-import type { CardanoNetworkConfig } from './network.js';
+import { isBlockfrostIoKeyForOtherHost, type CardanoNetworkConfig } from './network.js';
 
 /**
  * Default account index in the CIP-1852 path
@@ -48,6 +48,29 @@ export class BlockfrostKeyMissingError extends WalletError {
     );
     this.name = 'BlockfrostKeyMissingError';
   }
+}
+
+/** Thrown instead of sending a blockfrost.io project id to another provider. */
+export class BlockfrostIoKeyError extends WalletError {
+  constructor() {
+    super(
+      'INVALID_INPUT',
+      'This API key is a blockfrost.io project ID, which only blockfrost.io accepts, so it was not sent. '
+        + 'Create a Blockfrost port at demeter.run and save its API key in place of the old one.',
+    );
+    this.name = 'BlockfrostIoKeyError';
+  }
+}
+
+/**
+ * The API key for `config`, checked before anything is sent: present, and not
+ * a blockfrost.io project id bound for another host.
+ */
+export function requireCardanoApiKey(config: CardanoNetworkConfig): string {
+  const key = config.blockfrostProjectId;
+  if (!key) throw new BlockfrostKeyMissingError();
+  if (isBlockfrostIoKeyForOtherHost(config.blockfrostUrl, key)) throw new BlockfrostIoKeyError();
+  return key;
 }
 
 /**
@@ -104,7 +127,7 @@ export async function withCardanoSession<T>(
   fn: (session: CardanoSession) => Promise<T>,
   accountIndex: number = DEFAULT_CARDANO_ACCOUNT_INDEX,
 ): Promise<T> {
-  if (!config.blockfrostProjectId) throw new BlockfrostKeyMissingError();
+  const projectId = requireCardanoApiKey(config);
 
   const { Lucid, Blockfrost } = await import('@lucid-evolution/lucid');
   const addresses = await deriveCardanoAddresses(mnemonic, config, accountIndex);
@@ -112,14 +135,12 @@ export async function withCardanoSession<T>(
   let lucid: LucidEvolution;
   try {
     lucid = await Lucid(
-      new Blockfrost(config.blockfrostUrl, config.blockfrostProjectId),
+      new Blockfrost(config.blockfrostUrl, projectId),
       config.network,
     );
   } catch (err) {
-    throw new NetworkError(
-      `Could not reach Demeter at ${config.blockfrostUrl}. Check the URL and API key.`,
-      err,
-    );
+    // No URL in the message: a provider may carry the key in its hostname.
+    throw new NetworkError('Could not reach Demeter. Check the URL and API key.', err);
   }
 
   // Must match the index the addresses above were derived at, or the session

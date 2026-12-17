@@ -1943,6 +1943,9 @@
   "cardano_errorNoBlockfrostKey": {
     "message": "Ajoutez une clé API Demeter dans les Réglages pour lire Cardano et envoyer des transactions."
   },
+  "cardano_errorBlockfrostIoKey": {
+    "message": "Cette clé API est un identifiant de projet blockfrost.io, que seul blockfrost.io accepte, elle n’a donc pas été envoyée. Créez un port Blockfrost sur demeter.run et enregistrez sa clé API dans les Réglages."
+  },
   "cardano_errorNoCnight": {
     "message": "Il vous faut au moins un cNIGHT pour vous enregistrer."
   },
@@ -2314,6 +2317,9 @@
   },
   "cardano_settingsBlockfrostUrlHint": {
     "message": "Laissez vide pour utiliser Demeter. Toute API compatible avec Blockfrost convient. La clé API est envoyée à cette adresse."
+  },
+  "cardano_settingsBlockfrostUrlInvalid": {
+    "message": "Non enregistrée. Utilisez une URL https:// ; http:// ne fonctionne que pour localhost."
   },
   "dust_sourceWallet": {
     "message": "$1 in this wallet"

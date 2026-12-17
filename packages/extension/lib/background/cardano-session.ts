@@ -3,7 +3,11 @@
 // must not answer that question two different ways.
 
 import { t } from '../i18n';
-import { cardanoNetworkFor, resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
+import {
+  cardanoNetworkFor,
+  isBlockfrostIoKeyForOtherHost,
+  resolveCardanoNetwork,
+} from '@shieldedtech/moth-wallet/cardano/network';
 import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
 import { getSession, type Session } from './session';
 import { blockfrostEndpointFor, getSettings } from './settings';
@@ -59,6 +63,10 @@ export async function requireCardano(needsBlockfrost: boolean): Promise<CardanoC
     ...(settings.cnightPolicyId ? { cnightPolicyId: settings.cnightPolicyId } : {}),
     ...(settings.cnightAssetName !== null ? { cnightAssetName: settings.cnightAssetName } : {}),
   });
+  // Core refuses this too; checked here so the panel can say it in the user's language.
+  if (needsBlockfrost && projectId && isBlockfrostIoKeyForOtherHost(config.blockfrostUrl, projectId)) {
+    throw new Error(t('cardano_errorBlockfrostIoKey'));
+  }
 
   return { session, config, mnemonic, accountIndex: account.accountIndex, account };
 }

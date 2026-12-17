@@ -9,7 +9,7 @@ import { dustAuthUnit, dustValidatorAddress } from '../../../src/cardano/bluepri
 import { buildDustMappingDatum, encodeDustMappingDatum } from '../../../src/cardano/datum.js';
 import { resolveCardanoNetwork } from '../../../src/cardano/network.js';
 import { findRegistrations } from '../../../src/cardano/registration.js';
-import { BlockfrostKeyMissingError, type CardanoSession } from '../../../src/cardano/session.js';
+import { BlockfrostIoKeyError, BlockfrostKeyMissingError, type CardanoSession } from '../../../src/cardano/session.js';
 import { NetworkError } from '../../../src/types/errors.js';
 
 const CONFIG = resolveCardanoNetwork('mainnet', { blockfrostProjectId: 'mainnetTestProject' });
@@ -105,6 +105,23 @@ describe('fetchUtxosWithUnit', () => {
       BlockfrostKeyMissingError,
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a blockfrost.io project id to another host', async () => {
+    const { fetchMock } = fakeBlockfrost([]);
+    const config = resolveCardanoNetwork('mainnet', { blockfrostProjectId: `mainnet${'0'.repeat(32)}` });
+    await expect(fetchUtxosWithUnit(config, 'addr1test', 'unit')).rejects.toBeInstanceOf(BlockfrostIoKeyError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // A provider may carry the key in its hostname, so the URL stays out of errors.
+  it('leaves the URL out of an unreachable-provider error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    }));
+    const error = await fetchUtxosWithUnit(CONFIG, 'addr1test', 'unit').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NetworkError);
+    expect((error as Error).message).not.toContain('dmtr.host');
   });
 });
 
