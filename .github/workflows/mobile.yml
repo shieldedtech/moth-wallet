@@ -23,9 +23,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push supersedes its older run. On main, every merge gets its own
+# run: cancelling there left about half of main's commits with no mobile result at all.
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -79,10 +81,14 @@ jobs:
     # Pinned image: the Xcode and simulator runtimes come from it.
     runs-on: macos-15
     timeout-minutes: 60
-    # The image defaults to Xcode 16.4 but ui-test.sh picks its newest simulator, iOS 26.2;
-    # Xcode 16.4's XCTest can't hit-test iOS 26 menus, so use the Xcode that matches it.
+    # The image defaults to Xcode 16.4, whose XCTest can't hit-test iOS 26 menus, so use the
+    # Xcode that matches the simulator. The simulator is pinned too: left to itself,
+    # ui-test.sh takes the newest runtime, which changes whenever the image does. Move these
+    # three together, on purpose.
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      SIMULATOR: iPhone 17 Pro
+      SIMULATOR_OS: '26.2'
     defaults:
       run:
         working-directory: mobile/ios
@@ -155,9 +161,23 @@ jobs:
           xcodebuild build -project Moth.xcodeproj -scheme Moth -configuration Release
           -sdk iphoneos -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO
 
-      # Syncs a fresh wallet on preprod, so it needs the public indexer to be up.
+      # The tests sync fresh wallets on preview and preprod. If either network is down, stop
+      # here, under a step that says so, instead of failing a test that did nothing wrong.
+      - name: Check public networks
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
+
       - name: UI tests
+        id: ui-tests
         run: scripts/ui-test.sh
+
+      # Whether a network went down during the run: a failure with every network still up
+      # is the app or the test.
+      - name: Recheck public networks after a failure
+        if: failure() && steps.ui-tests.outcome == 'failure'
+        continue-on-error: true
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
 
       # One .xcresult bundle per class, with the failure screenshots and logs.
       - name: Upload UI test results
@@ -283,11 +303,21 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on
-      # it. Like the iOS tests, they sync a fresh wallet on preprod, so they need the public
-      # indexer to be up.
+      # Like the iOS tests, these sync a fresh wallet on a public network; see the iOS job.
+      - name: Check public networks
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
+
+      # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on it.
       - name: UI tests
+        id: ui-tests
         run: scripts/ui-test.sh
+
+      - name: Recheck public networks after a failure
+        if: failure() && steps.ui-tests.outcome == 'failure'
+        continue-on-error: true
+        working-directory: .
+        run: node mobile/shared/scripts/network-preflight.mjs
 
       # Screenshot and Gradle reports per failed class, logcat and the emulator log.
       - name: Upload UI test results

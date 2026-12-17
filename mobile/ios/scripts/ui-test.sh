@@ -3,17 +3,30 @@
 # Face ID prompt answered with a match. Needs network access (the test syncs on preprod).
 #
 #   SIMULATOR="iPhone 17 Pro" scripts/ui-test.sh    (default: the first available iPhone)
+#   SIMULATOR="iPhone 17 Pro" SIMULATOR_OS=26.2 scripts/ui-test.sh    (that device on iOS 26.2 only)
+#
+# Without SIMULATOR_OS the newest iOS runtime wins, so a new runner image can change the
+# simulator under the tests. CI sets both, and a missing pair fails here instead of later.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SIM=$(xcrun simctl list devices available -j | python3 -I -c "
+SIM=$(xcrun simctl list -j | python3 -I -c "
 import json, sys
-want = sys.argv[1]
-for runtime, devices in sorted(json.load(sys.stdin)['devices'].items(), reverse=True):
-    if 'iOS' not in runtime: continue
-    for d in devices:
+want, want_os = sys.argv[1], sys.argv[2]
+data = json.load(sys.stdin)
+# Match the runtime's own version, not its identifier: identifiers can carry a suffix
+# (iOS-27-2-iPhone19-4), and 26.2 must not match 26.2.1. Newest first, compared as numbers.
+runtimes = sorted(
+    (r for r in data['runtimes']
+     if r.get('platform') == 'iOS' and r.get('isAvailable') and (not want_os or r['version'] == want_os)),
+    key=lambda r: [int(p) for p in r['version'].split('.')], reverse=True)
+for r in runtimes:
+    for d in data['devices'].get(r['identifier'], []):
+        if not d.get('isAvailable'): continue
         if (d['name'] == want) if want else d['name'].startswith('iPhone'):
             print(d['udid']); sys.exit()
-sys.exit('no available simulator ' + (want or 'iPhone'))" "${SIMULATOR:-}")
+sys.exit('no available simulator ' + (want or 'iPhone') + (' on iOS ' + want_os if want_os else ''))" \
+  "${SIMULATOR:-}" "${SIMULATOR_OS:-}")
+echo "simulator: ${SIMULATOR:-first iPhone} on iOS ${SIMULATOR_OS:-newest} ($SIM)"
 
 xcrun simctl boot "$SIM" 2>/dev/null || true
 xcrun simctl bootstatus "$SIM" -b >/dev/null
