@@ -78,7 +78,8 @@ jobs:
     if: needs.changes.outputs.ios == 'true'
     # Pinned image: the Xcode and simulator runtimes come from it.
     runs-on: macos-15
-    timeout-minutes: 60
+    # A failed UI test class runs once more, about five minutes each.
+    timeout-minutes: 75
     # The image defaults to Xcode 16.4 but ui-test.sh picks its newest simulator, iOS 26.2;
     # Xcode 16.4's XCTest can't hit-test iOS 26 menus, so use the Xcode that matches it.
     env:
@@ -157,11 +158,13 @@ jobs:
 
       # Syncs a fresh wallet on preprod, so it needs the public indexer to be up.
       - name: UI tests
+        id: ui-tests
         run: scripts/ui-test.sh
 
-      # One .xcresult bundle per class, with the failure screenshots and logs.
+      # One .xcresult bundle per run of a class, with the failure screenshots and logs; kept
+      # when a class passed only on its second run, so the first failure can still be read.
       - name: Upload UI test results
-        if: failure()
+        if: failure() || steps.ui-tests.outputs.retried == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ios-ui-test-results

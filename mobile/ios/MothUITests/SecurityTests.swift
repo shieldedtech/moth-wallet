@@ -24,11 +24,11 @@ final class SecurityTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Moth"].waitForExistence(timeout: 120), "unlocked with Face ID only")
 
         // A gated action asks for Face ID, then runs.
-        app.buttons["Generate DUST from NIGHT"].tap()
         let register = app.buttons["Register NIGHT for DUST"]
+        tap(app.buttons["Generate DUST from NIGHT"], until: register)
         XCTAssertTrue(register.waitForEnabled(timeout: 180), "synced")
-        register.tap()
-        XCTAssertTrue(app.staticTexts["This account has no NIGHT to register."].waitForExistence(timeout: 60), "ran after Face ID")
+        let nothing = app.staticTexts["This account has no NIGHT to register."]
+        XCTAssertTrue(tap(register, until: nothing, within: 60), "ran after Face ID")
         app.alerts.buttons["OK"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
 

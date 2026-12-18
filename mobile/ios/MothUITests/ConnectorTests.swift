@@ -144,6 +144,25 @@ func tap(_ button: XCUIElement, until result: XCUIElement, attempts: Int = 3) {
     XCTFail("\(result) never appeared after tapping \(button) \(attempts) times")
 }
 
+/// Taps `button` until `result` appears, within `timeout`, and returns whether it did. The button
+/// is disabled while its action runs but also while the wallet is not synced, so tap again only
+/// once it is enabled with no result: the last tap was lost, and the action is not running.
+func tap(_ button: XCUIElement, until result: XCUIElement, within timeout: TimeInterval, attempts: Int = 3) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    let tappable = NSPredicate { _, _ in result.exists || (button.exists && button.isEnabled) }
+    for attempt in 0..<attempts {
+        if attempt > 0 && !button.isHittable { break }
+        button.tap()
+        if result.waitForExistence(timeout: 5) { return true }
+        let left = deadline.timeIntervalSinceNow
+        guard left > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: tappable, object: nil)], timeout: left) == .completed else { break }
+        // The button re-enables in the update that presents the result, which can reach the
+        // accessibility tree a moment later; allow for that before taking the tap as lost.
+        if result.waitForExistence(timeout: 2) { return true }
+    }
+    return result.exists
+}
+
 extension XCUIElement {
     func waitForEnabled(timeout: TimeInterval) -> Bool {
         let predicate = NSPredicate(format: "exists == true AND enabled == true")
