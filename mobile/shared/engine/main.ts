@@ -6,7 +6,7 @@ import './polyfills';
 import { deserializeActivity } from 'moth-ext/messaging/activity-json';
 import { NIGHT_TOKEN_ID } from '@shieldedtech/moth-wallet/types/tokens';
 import { parseNightAmount } from '@shieldedtech/moth-wallet/wallet/night-amount';
-import { resolveCardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
+import { cardanoNetworkFor, resolveCardanoNetwork, type CardanoNetwork } from '@shieldedtech/moth-wallet/cardano/network';
 import { LOVELACE_FOR_REGISTRATION } from '@shieldedtech/moth-wallet/cardano/blueprint';
 import { deserializeBalances } from 'moth-ext/messaging/balances-json';
 import { addressOn, call, emit, networkConfig, plainBalances, seedOf, sessionOf, sessions, tipHeight } from './host';
@@ -28,8 +28,20 @@ interface Transfer {
 
 const scope = (name: string, network: string) => ({ seedHex: seedOf(name), walletName: name, network: networkConfig(network) });
 
+// iOS still validates and stores blockfrost.io project ids (#360), so it keeps
+// blockfrost.io's endpoints until it can take a Demeter key.
+const BLOCKFROST_IO: Record<CardanoNetwork, string> = {
+  Mainnet: 'https://cardano-mainnet.blockfrost.io/api/v0',
+  Preprod: 'https://cardano-preprod.blockfrost.io/api/v0',
+  Preview: 'https://cardano-preview.blockfrost.io/api/v0',
+};
+
 function cardanoConfig(network: string, blockfrostProjectId?: string) {
-  return resolveCardanoNetwork(network, blockfrostProjectId ? { blockfrostProjectId } : {});
+  const cardano = cardanoNetworkFor(network);
+  return resolveCardanoNetwork(network, {
+    ...(cardano ? { blockfrostUrl: BLOCKFROST_IO[cardano] } : {}),
+    ...(blockfrostProjectId ? { blockfrostProjectId } : {}),
+  });
 }
 
 function mnemonicOf(name: string): string {

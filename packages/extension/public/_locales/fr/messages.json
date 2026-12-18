@@ -1947,7 +1947,10 @@
     "message": "Ce compte a été restauré depuis une graine hexadécimale : il n'a donc pas d'adresse Cardano. Les clés Cardano proviennent d'une phrase de récupération."
   },
   "cardano_errorNoBlockfrostKey": {
-    "message": "Ajoutez un identifiant de projet Blockfrost dans les Réglages pour lire Cardano et envoyer des transactions."
+    "message": "Ajoutez une clé API Cardano dans les Réglages pour lire Cardano et envoyer des transactions."
+  },
+  "cardano_errorBlockfrostIoKey": {
+    "message": "Cette clé API est un identifiant de projet blockfrost.io, que seul blockfrost.io accepte, elle n’a donc pas été envoyée. Créez un port Blockfrost sur demeter.run et enregistrez sa clé API dans les Réglages."
   },
   "cardano_errorNoCnight": {
     "message": "Il vous faut au moins un cNIGHT pour vous enregistrer."
@@ -1974,13 +1977,13 @@
     "message": "Cardano"
   },
   "cardano_settingsBlockfrostLabel": {
-    "message": "Identifiant de projet Blockfrost"
+    "message": "Clé API Cardano"
   },
   "cardano_settingsBlockfrostHint": {
-    "message": "Nécessaire pour lire Cardano et envoyer des transactions cNIGHT. Gratuit sur blockfrost.io."
+    "message": "Nécessaire pour lire Cardano et envoyer des transactions cNIGHT. Créez un port Blockfrost sur demeter.run pour en obtenir une."
   },
   "cardano_settingsBlockfrostStored": {
-    "message": "Enregistré. Saisissez un nouvel identifiant pour le remplacer."
+    "message": "Enregistrée. Saisissez une nouvelle clé pour la remplacer."
   },
   "cardano_settingsSaved": {
     "message": "Réglages Cardano enregistrés"
@@ -2193,7 +2196,7 @@
     "message": "C'est déjà là que ce cNIGHT envoie son DUST."
   },
   "cardano_settingsBlockfrostFor": {
-    "message": "Identifiant de projet Blockfrost pour $1"
+    "message": "Clé API Cardano pour $1"
   },
   "cardano_settingsNoNetwork": {
     "message": "Aucun réseau Cardano n'est associé à $1."
@@ -2311,6 +2314,18 @@
   },
   "cardano_registrationUnavailable": {
     "message": "L’enregistrement DUST n’a pas pu être lu."
+  },
+  "cardano_settingsBlockfrostUrlLabel": {
+    "message": "URL de l'API Cardano"
+  },
+  "cardano_settingsBlockfrostUrlFor": {
+    "message": "URL de l'API Cardano pour $1"
+  },
+  "cardano_settingsBlockfrostUrlHint": {
+    "message": "Laissez vide pour utiliser Demeter. Toute API compatible avec Blockfrost convient. La clé API est envoyée à cette adresse."
+  },
+  "cardano_settingsBlockfrostUrlInvalid": {
+    "message": "Non enregistrée. Utilisez une URL https:// ; http:// ne fonctionne que pour localhost."
   },
   "dust_sourceWallet": {
     "message": "$1 in this wallet"

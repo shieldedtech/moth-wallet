@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   CARDANO_NETWORKS,
+  CardanoApiUrlRefusedError,
   CardanoNetworkUnavailableError,
   cardanoNetworkFor,
   cnightUnit,
   explorerTxUrl,
+  isBlockfrostIoKeyForOtherHost,
+  isCardanoApiUrlAllowed,
   resolveCardanoNetwork,
 } from '../../../src/cardano/network.js';
 
@@ -80,14 +83,76 @@ describe('resolveCardanoNetwork', () => {
     expect(() => resolveCardanoNetwork('preview', { cnightAssetName: 'abc' })).toThrow(/even number/);
   });
 
+  it("defaults each network to its own Demeter Blockfrost endpoint", () => {
+    expect(resolveCardanoNetwork('mainnet').blockfrostUrl).toBe('https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0');
+    expect(resolveCardanoNetwork('preprod').blockfrostUrl).toBe('https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0');
+    expect(resolveCardanoNetwork('preview').blockfrostUrl).toBe('https://cardano-preview.blockfrost-m1.dmtr.host/api/v0');
+  });
+
   it('rejects a Blockfrost URL that is not http(s) — CWE-918', () => {
     expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: 'file:///etc/passwd' })).toThrow();
+  });
+
+  // The key travels with every request, so a typo must not send it in the clear.
+  it('rejects plain http to another machine without echoing the URL', () => {
+    const url = 'http://cardano-preview.example/api/v0';
+    expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: url })).toThrow(CardanoApiUrlRefusedError);
+    expect(() => resolveCardanoNetwork('preview', { blockfrostUrl: url })).not.toThrow(/example/);
   });
 
   it('omits the project id entirely rather than storing an empty one', () => {
     expect(resolveCardanoNetwork('preview').blockfrostProjectId).toBeUndefined();
     expect(resolveCardanoNetwork('preview', { blockfrostProjectId: '' }).blockfrostProjectId)
       .toBeUndefined();
+  });
+});
+
+describe('isCardanoApiUrlAllowed', () => {
+  it('accepts https to any host', () => {
+    expect(isCardanoApiUrlAllowed('https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0')).toBe(true);
+  });
+
+  it('accepts plain http only to this machine', () => {
+    expect(isCardanoApiUrlAllowed('http://localhost:3000/api/v0')).toBe(true);
+    expect(isCardanoApiUrlAllowed('http://127.0.0.1:3000/api/v0')).toBe(true);
+    expect(isCardanoApiUrlAllowed('http://cardano-preprod.example/api/v0')).toBe(false);
+    expect(isCardanoApiUrlAllowed('http://192.168.1.10:3000/api/v0')).toBe(false);
+  });
+
+  it('rejects other schemes and text that is not a URL', () => {
+    for (const url of ['ftp://cardano.example', 'file:///etc/passwd', 'cardano.example/api/v0', 'https://', '']) {
+      expect(isCardanoApiUrlAllowed(url), url).toBe(false);
+    }
+  });
+});
+
+describe('isBlockfrostIoKeyForOtherHost', () => {
+  const BLOCKFROST_IO_KEY = `preprod${'0'.repeat(32)}`;
+  const DEMETER = 'https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0';
+
+  it('flags a blockfrost.io project id bound for another host', () => {
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, BLOCKFROST_IO_KEY)).toBe(true);
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, `mainnet${'A1'.repeat(16)}`)).toBe(true);
+  });
+
+  it('lets a blockfrost.io project id go to blockfrost.io', () => {
+    expect(isBlockfrostIoKeyForOtherHost('https://cardano-preprod.blockfrost.io/api/v0', BLOCKFROST_IO_KEY)).toBe(false);
+  });
+
+  it('does not mistake a lookalike host for blockfrost.io', () => {
+    expect(isBlockfrostIoKeyForOtherHost('https://blockfrost.io.example/api/v0', BLOCKFROST_IO_KEY)).toBe(true);
+    expect(isBlockfrostIoKeyForOtherHost('https://notblockfrost.io/api/v0', BLOCKFROST_IO_KEY)).toBe(true);
+  });
+
+  it('flags any key that starts with a network name, whatever its length', () => {
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, 'preprodShortKey')).toBe(true);
+  });
+
+  it('leaves a Demeter key alone', () => {
+    // Demeter keys start with "blockfrost1"; this one is made up.
+    const demeterKey = `blockfrost1${'q'.repeat(20)}`;
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, demeterKey)).toBe(false);
+    expect(isBlockfrostIoKeyForOtherHost(DEMETER, `testnet${'0'.repeat(32)}`)).toBe(false);
   });
 });
 

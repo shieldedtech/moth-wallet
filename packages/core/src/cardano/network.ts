@@ -1,5 +1,3 @@
-import { validateNetworkUrl } from '../types/network.js';
-
 /**
  * Cardano networks the cNIGHT contracts are deployed to. These are Lucid's own
  * network names, spelled exactly as Lucid expects them, so the value can be
@@ -43,7 +41,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Mainnet: {
     network: 'Mainnet',
     networkId: 1,
-    blockfrostUrl: 'https://cardano-mainnet.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: '0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa',
     cnightAssetName: '4e49474854',
     explorerUrl: 'https://cexplorer.io',
@@ -51,7 +49,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Preprod: {
     network: 'Preprod',
     networkId: 0,
-    blockfrostUrl: 'https://cardano-preprod.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preprod.cexplorer.io',
@@ -59,7 +57,7 @@ const DEFAULTS: Record<CardanoNetwork, Omit<CardanoNetworkConfig, 'blockfrostPro
   Preview: {
     network: 'Preview',
     networkId: 0,
-    blockfrostUrl: 'https://cardano-preview.blockfrost.io/api/v0',
+    blockfrostUrl: 'https://cardano-preview.blockfrost-m1.dmtr.host/api/v0',
     cnightPolicyId: 'd2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1',
     cnightAssetName: '',
     explorerUrl: 'https://preview.cexplorer.io',
@@ -102,6 +100,17 @@ export class CardanoNetworkUnavailableError extends Error {
 }
 
 /**
+ * Thrown when the Cardano API URL breaks the https rule. The URL is left out of
+ * the message because a provider can carry the key in its hostname.
+ */
+export class CardanoApiUrlRefusedError extends Error {
+  constructor() {
+    super('The Cardano API URL must be an https:// URL (http:// only for localhost or 127.0.0.1).');
+    this.name = 'CardanoApiUrlRefusedError';
+  }
+}
+
+/**
  * Deployment overrides. Note what is absent: the Cardano network itself, which
  * is derived from the Midnight network and must not be selectable.
  */
@@ -121,6 +130,45 @@ function assertHex(value: string, label: string): void {
   }
 }
 
+/** Hosts a Cardano API may be reached on over plain http: the key never leaves the machine. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+/**
+ * Whether `url` may serve as the Cardano API base URL. The API key travels with
+ * every request, so only https is accepted, except to this machine.
+ */
+export function isCardanoApiUrlAllowed(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') return parsed.hostname !== '';
+  return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname);
+}
+
+/**
+ * blockfrost.io project ids start with the network they serve. Demeter keys
+ * start with "blockfrost1", so the prefix alone tells the two apart.
+ */
+const BLOCKFROST_IO_PROJECT_ID = /^(mainnet|preprod|preview)/;
+
+/**
+ * True when `projectId` is a blockfrost.io project id and `url` is not on
+ * blockfrost.io, so sending it would hand blockfrost.io's key to another provider.
+ */
+export function isBlockfrostIoKeyForOtherHost(url: string, projectId: string): boolean {
+  if (!BLOCKFROST_IO_PROJECT_ID.test(projectId)) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return true;
+  }
+  return hostname !== 'blockfrost.io' && !hostname.endsWith('.blockfrost.io');
+}
+
 /**
  * Build the effective Cardano config for a Midnight network, applying any
  * overrides on top of the deployment defaults.
@@ -134,7 +182,7 @@ export function resolveCardanoNetwork(
   const base = DEFAULTS[network];
 
   const blockfrostUrl = overrides.blockfrostUrl ?? base.blockfrostUrl;
-  validateNetworkUrl(blockfrostUrl, 'Blockfrost URL');
+  if (!isCardanoApiUrlAllowed(blockfrostUrl)) throw new CardanoApiUrlRefusedError();
 
   const cnightPolicyId = overrides.cnightPolicyId ?? base.cnightPolicyId;
   assertHex(cnightPolicyId, 'cNIGHT policy id');

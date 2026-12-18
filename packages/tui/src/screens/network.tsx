@@ -62,7 +62,7 @@ type CardanoRow =
 
 const CARDANO_ROWS: CardanoRow[] = [
   { kind: 'cardanoNetwork', label: 'Cardano' },
-  { kind: 'blockfrost', label: 'Blockfrost' },
+  { kind: 'blockfrost', label: 'Cardano API' },
 ];
 
 export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCardano, onBack }: NetworkProps) {
@@ -151,10 +151,10 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
       // credential by pressing Enter on a blank field is too easy to do by
       // accident, and there is no undo.
       if (value === '') {
-        setMessage('Blockfrost project ID unchanged');
+        setMessage('Cardano API key unchanged');
       } else {
         onSaveCardano({ blockfrostProjectId: value });
-        setMessage('Blockfrost project ID saved');
+        setMessage('Cardano API key saved');
       }
       setEditValue('');
       setEditField(null);
@@ -275,14 +275,14 @@ export function Network({ network, onSwitch, onSaveOverrides, cardano, onSaveCar
                     {/* Masked: this is a credential, and a TUI sits in a
                         terminal someone may be sharing or recording. */}
                     <TextInput value={editValue} onChange={setEditValue} mask="*"
-                      onSubmit={saveEdit} placeholder="Blockfrost project ID" />
+                      onSubmit={saveEdit} placeholder="Cardano API key" />
                   </Box>
                 )}
               </Box>
             );
           })}
           <Box marginTop={1} flexDirection="column">
-            <Text dimColor>Shared with the CLI and daemon (~/.moth/config). Get a free project ID at blockfrost.io.</Text>
+            <Text dimColor>Shared with the CLI and daemon (~/.moth/config). Create a Blockfrost port at demeter.run to get an API key.</Text>
             <Text dimColor>MOTH_BLOCKFROST_PROJECT_ID overrides what is stored here.</Text>
           </Box>
         </Box>
