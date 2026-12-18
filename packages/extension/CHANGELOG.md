@@ -1,5 +1,50 @@
 # @shieldedtech/moth-extension
 
+## 0.18.0
+
+### Minor Changes
+
+- 55bc732: Cardano reads and submissions now go to Demeter's Blockfrost-compatible API by default, replacing blockfrost.io. A blockfrost.io project id no longer works with the default endpoint: create a Blockfrost port at demeter.run and store its API key in the same setting. Moth recognises a blockfrost.io project id and stops with that instruction instead of sending it to another provider. Errors and settings labels now say "Cardano API", which stays true whichever provider the URL points at. The extension gains a Cardano API URL field under Settings → Cardano, stored per Cardano network, for pointing at another Blockfrost-compatible provider. The Cardano API URL must use https; plain http is accepted only for localhost and 127.0.0.1.
+
+### Patch Changes
+
+- 4f979a3: Show a submitted transaction in the activity feed straight away, and its failure when it is rejected.
+
+  The feed only re-read itself when sync applied something, so a pending or rejected
+  transaction stayed out of view until an unrelated one landed. It now re-reads when
+  either is recorded, keeps the amount and recipient on the row, and dates it, for
+  transactions a dApp submits as well. Home always shows Recent activity with "See
+  all", and a failed read of the feed is retried. Deregistering from DUST generation
+  now shows "proving" while its proof is made.
+
+  A fee estimate no longer leaves a failed row in the feed: a rejection is shown only
+  for a transaction the wallet actually submitted.
+
+  A DUST registration or deregistration the node refuses now shows as failed too, and a
+  batch send reads as a send of its transfers while it is pending or after it fails.
+  Core gains `buildDustRegistration` and `buildDustDeregistration`, which build and prove
+  without submitting.
+- 666f1a0: The DUST screen tells DUST generated from elsewhere apart from the wallet's own.
+
+  When some of a wallet's DUST capacity comes from NIGHT it does not hold, such as
+  cNIGHT registered on Cardano, the screen shows one row per source under "Total
+  possible", each with its own amount and status. DUST from outside the wallet is
+  one "Other sources" row, because several outside contributors cannot be told
+  apart. When this account's own Cardano stake key generates to the wallet, the
+  row says so and links to the Cardano screen. The caption no longer credits that
+  DUST to NIGHT in the wallet, "Stop generating" appears only when the wallet's
+  own NIGHT is registered, its dialog and result say they cover that NIGHT alone,
+  and the register button offers to add the wallet's NIGHT to the total. A wallet
+  whose DUST comes only from its own NIGHT looks as before. The new labels stay in
+  English in de/fr/es until someone reviews the translations.
+- 0ac7f1f: Keep syncing after the window closes when auto-lock is set to "Never lock". Closing the last Moth window used to stop the sync engine after 10 seconds, so every reopen restored the saved state and caught up again. With "Never lock", the seed already stays in memory until the browser exits, so an unlocked wallet now keeps syncing in the background and reopens caught up. Any other auto-lock setting, or a locked wallet, still stops syncing when the last window closes. A window opened while the sync is still starting now waits for that start and reports its failure, instead of showing cached balances that never update. The "Never lock" hint in Settings notes that the wallet stays connected to the indexer and sends it more requests.
+- 7fa3a7d: Notes and error boxes wrap long unbroken text. An error that quoted an address or hash, such as the Cardano "already registered" message, ran past the edge of the panel.
+- Updated dependencies [4f979a3]
+- Updated dependencies [55bc732]
+- Updated dependencies [eab6076]
+  - @shieldedtech/moth-wallet@0.18.0
+  - @shieldedtech/moth-browser@0.18.0
+
 ## 0.17.0
 
 ### Patch Changes
