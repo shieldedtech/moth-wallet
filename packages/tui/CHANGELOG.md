@@ -1,5 +1,33 @@
 # @shieldedtech/moth-tui
 
+## 0.18.0
+
+### Minor Changes
+
+- 55bc732: Cardano reads and submissions now go to Demeter's Blockfrost-compatible API by default, replacing blockfrost.io. A blockfrost.io project id no longer works with the default endpoint: create a Blockfrost port at demeter.run and store its API key in the same setting. Moth recognises a blockfrost.io project id and stops with that instruction instead of sending it to another provider. Errors and settings labels now say "Cardano API", which stays true whichever provider the URL points at. The extension gains a Cardano API URL field under Settings → Cardano, stored per Cardano network, for pointing at another Blockfrost-compatible provider. The Cardano API URL must use https; plain http is accepted only for localhost and 127.0.0.1.
+
+### Patch Changes
+
+- eab6076: The TUI's DUST screen shows where the DUST capacity comes from.
+
+  When some of a wallet's DUST capacity is generated to it from elsewhere, such as
+  cNIGHT registered on Cardano, the DUST screen lists the total and one row per
+  source, worded as the extension's DUST screen is. DUST from outside the wallet
+  is one "Other sources" row, which points at the Cardano screen when this
+  account's own Cardano stake key generates to the wallet.
+
+  In core, `dustGenerationSources` and `walletGeneratingNight` give every surface
+  the same per-source split of a `DustGeneration`, and
+  `IndexerClient.stakeKeyGeneratesTo` answers whether a Cardano stake key is
+  registered to a given DUST address.
+
+  `formatDustBalance` no longer drops the leading zeros of a fraction: 0.05 DUST
+  read as 0.5.
+- Updated dependencies [4f979a3]
+- Updated dependencies [55bc732]
+- Updated dependencies [eab6076]
+  - @shieldedtech/moth-wallet@0.18.0
+
 ## 0.17.0
 
 ### Patch Changes

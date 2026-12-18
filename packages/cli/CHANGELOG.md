@@ -1,5 +1,20 @@
 # @shieldedtech/moth-cli
 
+## 0.18.0
+
+### Minor Changes
+
+- 55bc732: Cardano reads and submissions now go to Demeter's Blockfrost-compatible API by default, replacing blockfrost.io. A blockfrost.io project id no longer works with the default endpoint: create a Blockfrost port at demeter.run and store its API key in the same setting. Moth recognises a blockfrost.io project id and stops with that instruction instead of sending it to another provider. Errors and settings labels now say "Cardano API", which stays true whichever provider the URL points at. The extension gains a Cardano API URL field under Settings → Cardano, stored per Cardano network, for pointing at another Blockfrost-compatible provider. The Cardano API URL must use https; plain http is accepted only for localhost and 127.0.0.1.
+- 8a6ee16: `cardano status` reports DUST generation as readable scalars — `dustCurrent`, `dustMax` and `dustRatePerDay` (formatted DUST, null until the indexer has observed the registration) — replacing the raw `dustGeneration` object, which text output rendered as `[object Object]`. The text formatter now also renders any nested object as JSON instead of `[object Object]`, in both key-value and table output.
+
+### Patch Changes
+
+- Updated dependencies [4f979a3]
+- Updated dependencies [55bc732]
+- Updated dependencies [eab6076]
+  - @shieldedtech/moth-wallet@0.18.0
+  - @shieldedtech/moth-tui@0.18.0
+
 ## 0.17.0
 
 ### Minor Changes
