@@ -12,7 +12,8 @@ import {
 } from '@midnightntwrk/wallet-sdk/capabilities/submission';
 import {CustomForkingShieldedWallet, ShieldedWallet} from '@midnightntwrk/wallet-sdk/shielded';
 import {V1Builder} from '@midnightntwrk/wallet-sdk/shielded/v1';
-import {V2Builder, Migration as ShieldedMigration} from '@midnightntwrk/wallet-sdk/shielded/v2';
+import {V2Builder, Migration as ShieldedV2Migration} from '@midnightntwrk/wallet-sdk/shielded/v2';
+import {V3Builder, Migration as ShieldedV3Migration} from '@midnightntwrk/wallet-sdk/shielded/v3';
 import {makeIndexerChainVersionProbe} from '@midnightntwrk/wallet-sdk/capabilities';
 import {coinSelectionFor, type CoinSelectionStrategy} from './coin-selection.js';
 import {UnshieldedWallet, PublicKey, createKeystore} from '@midnightntwrk/wallet-sdk/unshielded';
@@ -444,13 +445,22 @@ function shieldedWalletClass(walletCfg: Parameters<typeof ShieldedWallet>[0], st
   // Mirrors ShieldedWallet(), which offers no way to change the rule.
   return CustomForkingShieldedWallet(
     {...walletCfg, chainVersionProbe: walletCfg.chainVersionProbe ?? makeIndexerChainVersionProbe(walletCfg)},
-    {builder: new V1Builder().withDefaults().withCoinSelection(() => coinSelectionFor(strategy)), configuration: walletCfg},
     {
-      builder: new V2Builder()
-        .withDefaults()
-        .withCoinSelection(() => coinSelectionFor(strategy))
-        .withMigration(() => ShieldedMigration.makeCrossLedgerMigration()),
-      configuration: walletCfg,
+      v1: {builder: new V1Builder().withDefaults().withCoinSelection(() => coinSelectionFor(strategy)), configuration: walletCfg},
+      v2: {
+        builder: new V2Builder()
+          .withDefaults()
+          .withCoinSelection(() => coinSelectionFor(strategy))
+          .withMigration(() => ShieldedV2Migration.makeCrossLedgerMigration()),
+        configuration: walletCfg,
+      },
+      v3: {
+        builder: new V3Builder()
+          .withDefaults()
+          .withCoinSelection(() => coinSelectionFor(strategy))
+          .withMigration(() => ShieldedV3Migration.makeCrossLedgerMigration()),
+        configuration: walletCfg,
+      },
     }
   );
 }
@@ -461,8 +471,8 @@ function shieldedWalletClass(walletCfg: Parameters<typeof ShieldedWallet>[0], st
  * master seed is never threaded here). Pre-seed of brand-new wallets derives the
  * bundle up front (see preseed.ts) and calls this directly.
  *
- * The SDK's forking wallets run ledger-v8 below the chain's fork version and
- * ledger-v9 from it, and cross on their own; seeds are what lets them, because
+ * The SDK's forking wallets run ledger-v8 below the chain's `forks.v9`, ledger-v9
+ * from it and ledger-v10 from `forks.v10`, and cross on their own; seeds are what lets them, because
  * each ledger version derives its own key objects from the same seed.
  */
 /** A sub-wallet's own fraction, for the progress line. `done` wins over the
@@ -508,7 +518,7 @@ export async function startWalletSync(
 
   // Resolved once so the wallets built here, outside the facade's factories, are
   // handed the same `forks` the facade presets: where the chain hands over to
-  // ledger-v9 is a fact about the chain, and every component must read one value.
+  // ledger-v9 and ledger-v10 is a fact about the chain, and every component must read one value.
   const walletCfg = WalletFacade.resolveConfiguration<DefaultConfiguration>({
     networkId: network.id,
     indexerClientConnection: {indexerHttpUrl, indexerWsUrl},
@@ -614,8 +624,8 @@ export async function startWalletSync(
   }
 
   // A restored snapshot carries no key material and sits on whichever variant
-  // wrote it; facade.start() below hands it both ledger versions' keys from the
-  // seeds. A fresh wallet asks the chain which side to begin on.
+  // wrote it; facade.start() below hands it every ledger version's keys from the
+  // seeds. A fresh wallet asks the chain which variant to begin on.
 
   // --- Shielded wallet: try restore from cache ---
   onProgress?.('Starting shielded wallet...');
@@ -697,7 +707,7 @@ export async function startWalletSync(
     // Seeded with the records the last session saved, so the coins its
     // transactions booked are released if they failed while it was down.
     transactionLifecycleService: (cfg, {clock}) =>
-      makeTransactionLifecycleService(savedLifecycle, lifecycleTransactionTraits(cfg.forks.v9), cfg, clock),
+      makeTransactionLifecycleService(savedLifecycle, lifecycleTransactionTraits(cfg.forks), cfg, clock),
     shielded: () => shieldedWallet!,
     unshielded: () => unshieldedWallet!,
     dust: () => dustWallet!,

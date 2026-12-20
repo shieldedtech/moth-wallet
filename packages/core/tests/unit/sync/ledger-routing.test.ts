@@ -10,8 +10,8 @@ import type {WalletFacade} from '@midnightntwrk/wallet-sdk/facade';
 import {finalizedTransaction, unboundTransaction} from '../../helpers/ledger-transactions.js';
 import {
   forks,
-  isLedgerV9,
   ledgerReading,
+  ledgerVersionAt,
   protocolStatus,
   transactionHashOf,
   unshieldedPublicKeyAt,
@@ -19,13 +19,17 @@ import {
 
 const V8 = ProtocolVersion.MinSupportedVersion;
 const V9 = forks.v9;
+const V10 = forks.v10;
 const BELOW_FORK = ProtocolVersion.ProtocolVersion(forks.v9 - 1n);
+const BELOW_V10 = ProtocolVersion.ProtocolVersion(forks.v10 - 1n);
 
-describe('isLedgerV9', () => {
-  it('splits the version line at the fork the facade presets', () => {
-    expect(isLedgerV9(V8)).toBe(false);
-    expect(isLedgerV9(BELOW_FORK)).toBe(false);
-    expect(isLedgerV9(V9)).toBe(true);
+describe('ledgerVersionAt', () => {
+  it('splits the version line at the forks the facade presets', () => {
+    expect(ledgerVersionAt(V8)).toBe('v8');
+    expect(ledgerVersionAt(BELOW_FORK)).toBe('v8');
+    expect(ledgerVersionAt(V9)).toBe('v9');
+    expect(ledgerVersionAt(BELOW_V10)).toBe('v9');
+    expect(ledgerVersionAt(V10)).toBe('v10');
   });
 });
 
@@ -33,11 +37,13 @@ describe('ledgerReading', () => {
   it('names the ledger that wrote the bytes', async () => {
     expect(ledgerReading((await finalizedTransaction('v8')).serialize(), 'Finalized')).toBe('v8');
     expect(ledgerReading((await finalizedTransaction('v9')).serialize(), 'Finalized')).toBe('v9');
+    expect(ledgerReading((await finalizedTransaction('v10')).serialize(), 'Finalized')).toBe('v10');
   });
 
-  it('answers undefined for bytes neither ledger reads at that stage', async () => {
+  it('answers undefined for bytes no ledger reads at that stage', async () => {
     expect(ledgerReading(Uint8Array.from([0xde, 0xad, 0xbe, 0xef]), 'Finalized')).toBeUndefined();
     expect(ledgerReading((await unboundTransaction('v9')).serialize(), 'Finalized')).toBeUndefined();
+    expect(ledgerReading((await unboundTransaction('v10')).serialize(), 'Finalized')).toBeUndefined();
   });
 });
 
@@ -45,8 +51,10 @@ describe('transactionHashOf', () => {
   it('reports the carried transaction hash, whichever ledger authored it', async () => {
     const v8 = WalletTransaction.adopt('Finalized', await finalizedTransaction('v8'), V8);
     const v9 = WalletTransaction.adopt('Finalized', await finalizedTransaction('v9'), V9);
+    const v10 = WalletTransaction.adopt('Finalized', await finalizedTransaction('v10'), V10);
     expect(transactionHashOf(v8)).toMatch(/^[0-9a-f]{64}$/);
     expect(transactionHashOf(v9)).toMatch(/^[0-9a-f]{64}$/);
+    expect(transactionHashOf(v10)).toMatch(/^[0-9a-f]{64}$/);
     expect(transactionHashOf(v8)).not.toBe(transactionHashOf(v9));
   });
 });
@@ -63,6 +71,8 @@ describe('unshieldedPublicKeyAt', () => {
     // Same identity either side, which is what lets one wallet cross.
     expect(from.address).toBe(below.address);
     expect(from.addressHex).toBe(below.addressHex);
+    // Ledger-v10 keeps ledger-v9's shape.
+    expect(unshieldedPublicKeyAt(V10, secret, 'devnet')).toEqual(from);
   });
 });
 
@@ -100,5 +110,16 @@ describe('protocolStatus', () => {
     );
     expect(status.ledger).toBe('v8');
     expect(status.phase).toEqual({kind: 'crossing', from: BELOW_FORK, to: V9, behind: ['shielded', 'dust']});
+  });
+
+  it('reports ledger-v10 from forks.v10', async () => {
+    const status = await protocolStatus(
+      facadeAt({
+        activeProtocolVersion: V10,
+        protocol: {_tag: 'Settled', version: V10},
+        protocolVersion: {shielded: V10, unshielded: V10, dust: V10},
+      }),
+    );
+    expect(status.ledger).toBe('v10');
   });
 });

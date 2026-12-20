@@ -12,8 +12,8 @@ export interface DerivedKeys {
  * BIP-39 seed — see docs/spec/wallet-service/05-key-management.md D-KM-3.
  *
  * Structurally the SDK's `WalletSeeds`: a seed is the one piece of key material
- * that serves both ledger versions, so this is what a wallet that follows the
- * chain across the v9 fork has to be started with. The SDK derives each ledger
+ * that serves every ledger version, so this is what a wallet that follows the
+ * chain across the v9 and v10 forks has to be started with. The SDK derives each ledger
  * version's key objects from these and holds them for as long as the wallet runs.
  *
  * Lives in types/wallet.ts (not sync/operations.ts) so the UnlockedWallet

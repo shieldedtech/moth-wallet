@@ -2,6 +2,7 @@ import {describe, it, expect, afterEach, beforeEach} from 'vitest';
 import {ProtocolVersion} from '@midnightntwrk/wallet-sdk';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import {
   createProvingProvider,
   createWalletProvingService,
@@ -45,7 +46,7 @@ describe('setWasmProvingProviderFactory', () => {
     });
   });
 
-  it('routes the wallet facade proving service through the factory in a browser-like host, on zkir-v2', () => {
+  it('routes the wallet facade proving service through the factory in a browser-like host, on each ledger\'s zkir', () => {
     const built: Array<{km: WasmKeyMaterialProvider; zkir: ZkirVersion}> = [];
     setWasmProvingProviderFactory((km, zkir) => {
       built.push({km, zkir});
@@ -56,15 +57,15 @@ describe('setWasmProvingProviderFactory', () => {
       // createWalletProvingService takes the SDK's own worker path under Node;
       // hide `process` to exercise the in-host branch the extension uses.
       (globalThis as {process?: unknown}).process = undefined;
-      createWalletProvingService({type: 'wasm'}, ProtocolVersion.V9NativeForkSchedule);
+      createWalletProvingService({type: 'wasm'}, ProtocolVersion.NativeForkSchedule);
     } finally {
       globalThis.process = nodeProcess;
     }
 
-    // One prover per ledger version, each over its own key material, and the SDK publishes the
-    // wallet's own circuits as ZKIR v2 for both.
-    expect(built.map(({zkir}) => zkir)).toEqual(['v2', 'v2']);
-    expect(built[0]!.km).not.toBe(built[1]!.km);
+    // One prover per ledger version, each over its own key material. The SDK publishes the
+    // wallet's own circuits as ZKIR v2 for ledger-v8 and v9, and as ZKIR v4 for ledger-v10.
+    expect(built.map(({zkir}) => zkir).sort()).toEqual(['v2', 'v2', 'v4']);
+    expect(new Set(built.map(({km}) => km)).size).toBe(3);
   });
 
   it('leaves the proof-server path untouched', () => {
@@ -81,10 +82,11 @@ describe('setWasmProvingProviderFactory', () => {
 });
 
 describe('createWalletProvingService in a browser-like host', () => {
-  const forks = ProtocolVersion.V9NativeForkSchedule;
+  const forks = ProtocolVersion.NativeForkSchedule;
   const ttl = () => new Date(Date.now() + 60_000);
   const v8Tx = () => ledgerV8.Transaction.fromParts('preprod', undefined, undefined, ledgerV8.Intent.new(ttl()));
   const v9Tx = () => ledgerV9.Transaction.fromParts('preprod', undefined, undefined, ledgerV9.Intent.new(ttl()));
+  const v10Tx = () => ledgerV10.Transaction.fromParts('preprod', undefined, undefined, ledgerV10.Intent.new(ttl()));
 
   function inBrowser<T>(build: () => T): T {
     const nodeProcess = globalThis.process;
@@ -98,23 +100,33 @@ describe('createWalletProvingService in a browser-like host', () => {
 
   // The router picks a backend by the transaction's stamp; a stamp that names the
   // other ledger version must be refused before the bytes reach that ledger.
-  it('refuses a transaction built by the other ledger version than its stamp names', async () => {
+  it('refuses a transaction built by another ledger version than its stamp names', async () => {
     const service = inBrowser(() => createWalletProvingService({type: 'wasm'}, forks));
-    const mismatch = /handed a transaction built by the other ledger version/;
+    const mismatch = /handed a transaction built by another ledger version/;
 
     await expect(service.prove(v8Tx(), forks.v9)).rejects.toThrow(mismatch);
     await expect(service.prove(v9Tx(), ProtocolVersion.MinSupportedVersion)).rejects.toThrow(mismatch);
+    await expect(service.prove(v9Tx(), forks.v10)).rejects.toThrow(mismatch);
+    await expect(service.prove(v10Tx(), forks.v9)).rejects.toThrow(mismatch);
   });
 
-  it('proves each ledger version on its own side of the fork', async () => {
+  it('proves each ledger version in its own epoch', async () => {
     const service = inBrowser(() => createWalletProvingService({type: 'wasm'}, forks));
 
     await expect(service.prove(v8Tx(), ProtocolVersion.MinSupportedVersion)).resolves.toBeInstanceOf(ledgerV8.Transaction);
     await expect(service.prove(v9Tx(), forks.v9)).resolves.toBeInstanceOf(ledgerV9.Transaction);
+    await expect(service.prove(v10Tx(), forks.v10)).resolves.toBeInstanceOf(ledgerV10.Transaction);
   });
 
-  // Ledger-v8's circuits are generation 9 and ledger-v9's generation 10, and a node rejects a DUST
-  // spend proved with the other's keys. The key source path names the generation it reads.
+  it('registers no ledger-v9 epoch on a chain born on ledger-v10', async () => {
+    const born = {v9: ProtocolVersion.MinSupportedVersion, v10: ProtocolVersion.MinSupportedVersion};
+    const service = inBrowser(() => createWalletProvingService({type: 'wasm'}, born));
+
+    await expect(service.prove(v10Tx(), ProtocolVersion.MinSupportedVersion)).resolves.toBeInstanceOf(ledgerV10.Transaction);
+  });
+
+  // Ledger-v8's circuits are generation 9, ledger-v9's generation 10 and ledger-v10's 11, and a node
+  // rejects a DUST spend proved with another's keys. The key source path names the generation it reads.
   describe('reads the DUST spend keys of the ledger version it proves for', () => {
     const fetched: string[] = [];
     const realFetch = globalThis.fetch;
@@ -152,6 +164,12 @@ describe('createWalletProvingService in a browser-like host', () => {
         const output = ledgerV9.ZswapOutput.new(coin, 0, keys.coinPublicKey, keys.encryptionPublicKey);
         return ledgerV9.Transaction.fromParts('preprod', ledgerV9.ZswapOffer.fromOutput(output, coin.type, coin.value));
       },
+      v10: () => {
+        const keys = ledgerV10.ZswapSecretKeys.fromSeed(seed);
+        const coin = ledgerV10.createShieldedCoinInfo(ledgerV10.shieldedToken().raw, 1n);
+        const output = ledgerV10.ZswapOutput.new(coin, 0, keys.coinPublicKey, keys.encryptionPublicKey);
+        return ledgerV10.Transaction.fromParts('preprod', ledgerV10.ZswapOffer.fromOutput(output, coin.type, coin.value));
+      },
     };
     const generationsFetched = () => [...new Set(fetched.map((url) => /\/dust\/(\d+)\/spend\./.exec(url)?.[1] ?? url))];
 
@@ -161,10 +179,16 @@ describe('createWalletProvingService in a browser-like host', () => {
       expect(generationsFetched()).toEqual(['9']);
     });
 
-    it('generation 10 from the fork', async () => {
+    it('generation 10 from forks.v9', async () => {
       const service = inBrowser(() => createWalletProvingService({type: 'wasm'}, forks));
       await expect(service.prove(withOutput.v9(), forks.v9)).rejects.toThrow();
       expect(generationsFetched()).toEqual(['10']);
+    });
+
+    it('generation 11 from forks.v10', async () => {
+      const service = inBrowser(() => createWalletProvingService({type: 'wasm'}, forks));
+      await expect(service.prove(withOutput.v10(), forks.v10)).rejects.toThrow();
+      expect(generationsFetched()).toEqual(['11']);
     });
   });
 });

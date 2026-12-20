@@ -1,6 +1,7 @@
 // From `forks.v9` moth's DUST wallet syncs from the indexer's projections
-// rather than replaying every DUST ledger event. These pin which sync service
-// each side of the fork is built with; ledger-v8 has no projections path.
+// rather than replaying every DUST ledger event, on ledger-v9 and ledger-v10
+// alike. These pin which sync service each epoch is built with; ledger-v8 has
+// no projections path.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Effect, Option } from 'effect';
@@ -9,7 +10,13 @@ import { ProtocolVersion } from '@midnightntwrk/wallet-sdk';
 import { TerminatingDustWallet } from '../../../src/sync/dust-transacting.js';
 import { deriveWalletKeys } from '../../../src/sync/operations.js';
 
-const sync = vi.hoisted(() => ({ eventLess: vi.fn(), events: vi.fn(), timelineSearch: vi.fn() }));
+const sync = vi.hoisted(() => ({
+  eventLess: vi.fn(),
+  events: vi.fn(),
+  timelineSearch: vi.fn(),
+  v10EventLess: vi.fn(),
+  v10Events: vi.fn(),
+}));
 
 vi.mock('@midnightntwrk/wallet-sdk/dust/v2', async (importOriginal) => {
   const original = await importOriginal<typeof import('@midnightntwrk/wallet-sdk/dust/v2')>();
@@ -36,6 +43,25 @@ vi.mock('@midnightntwrk/wallet-sdk/dust/v2', async (importOriginal) => {
   };
 });
 
+vi.mock('@midnightntwrk/wallet-sdk/dust/v3', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@midnightntwrk/wallet-sdk/dust/v3')>();
+  const { makeEventLessSyncService, makeDefaultSyncService } = original.SyncService;
+  return {
+    ...original,
+    SyncService: {
+      ...original.SyncService,
+      makeEventLessSyncService: (...args: Parameters<typeof makeEventLessSyncService>) => {
+        sync.v10EventLess();
+        return makeEventLessSyncService(...args);
+      },
+      makeDefaultSyncService: (...args: Parameters<typeof makeDefaultSyncService>) => {
+        sync.v10Events();
+        return makeDefaultSyncService(...args);
+      },
+    },
+  };
+});
+
 const base = WalletFacade.resolveConfiguration<DefaultConfiguration>({
   networkId: 'preprod',
   indexerClientConnection: { indexerHttpUrl: 'http://127.0.0.1:9/api', indexerWsUrl: 'ws://127.0.0.1:9/api/ws' },
@@ -52,6 +78,8 @@ afterEach(async () => {
   sync.eventLess.mockClear();
   sync.events.mockClear();
   sync.timelineSearch.mockClear();
+  sync.v10EventLess.mockClear();
+  sync.v10Events.mockClear();
 });
 
 describe("moth's DUST wallet sync", () => {
@@ -64,6 +92,25 @@ describe("moth's DUST wallet sync", () => {
     stoppers.push(() => wallet.stop());
     expect(sync.eventLess).toHaveBeenCalled();
     expect(sync.events).not.toHaveBeenCalled();
+  });
+
+  it('reads projections on a chain past forks.v10', async () => {
+    const wallet = await TerminatingDustWallet(chainAt(base.forks.v10)).startWithSeed(seed);
+    stoppers.push(() => wallet.stop());
+    expect(sync.v10EventLess).toHaveBeenCalled();
+    expect(sync.v10Events).not.toHaveBeenCalled();
+  });
+
+  it('keeps reading projections when restored from a snapshot written past forks.v10', async () => {
+    const started = await TerminatingDustWallet(chainAt(base.forks.v10)).startWithSeed(seed);
+    stoppers.push(() => started.stop());
+    const snapshot = await started.serializeState();
+    sync.v10EventLess.mockClear();
+
+    const restored = TerminatingDustWallet(chainAt(base.forks.v10)).restore(snapshot);
+    stoppers.push(() => restored.stop());
+    expect(sync.v10EventLess).toHaveBeenCalled();
+    expect(sync.v10Events).not.toHaveBeenCalled();
   });
 
   it('keeps reading projections when restored from a snapshot written past the fork', async () => {
