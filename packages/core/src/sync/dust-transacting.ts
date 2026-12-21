@@ -54,6 +54,13 @@ import {largestDustCoinFirst} from './dust-coin-selection.js';
 import {nullifierLeHex, resumingFromLastSpend} from './dust-nullifier-walk.js';
 import type {DustPassPosition} from './progress.js';
 
+/**
+ * The fee is the ledger's price for the transaction, raised to cover five blocks of price rises.
+ * Balancing prices the transaction before it is proved; the ledger prices that form within a few
+ * percent of the proven one, well inside the margin (dust-fee-pricing.test.ts pins both).
+ */
+export const DUST_COST_PARAMETERS: {readonly feeBlocksMargin: number} = {feeBlocksMargin: 5};
+
 /** The smallest coin shape the loop needs; the SDK's `CoinWithValue<Dust>` satisfies it. */
 export interface FeeCoin {
   readonly value: bigint;
