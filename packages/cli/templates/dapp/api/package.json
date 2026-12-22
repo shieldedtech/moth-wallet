@@ -10,9 +10,9 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@midnight-ntwrk/midnight-js-contracts": "{{SDK_CONTRACTS_VERSION}}",
-    "@midnight-ntwrk/midnight-js-types": "{{SDK_TYPES_VERSION}}",
-    "@midnight-ntwrk/compact-runtime": "{{SDK_COMPACT_RUNTIME_VERSION}}"
+    "@midnightntwrk/midnight-js-contracts": "{{SDK_CONTRACTS_VERSION}}",
+    "@midnightntwrk/midnight-js-types": "{{SDK_TYPES_VERSION}}",
+    "@midnightntwrk/compact-runtime-v1": "{{SDK_COMPACT_RUNTIME_VERSION}}"
   },
   "devDependencies": {
     "typescript": "^6.0.0"

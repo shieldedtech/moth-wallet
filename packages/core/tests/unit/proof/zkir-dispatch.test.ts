@@ -17,7 +17,7 @@ import {
   parseContractKeyLocation,
   ZKConfigProvider,
   ZKConfigRegistry,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {
   createProofProvider,
   createProvingProvider,

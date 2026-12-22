@@ -1,11 +1,11 @@
 // The midnight-js copy, contract and providers one contract operation runs with.
 //
-// midnight-js 5 accepts a transaction handle only from the copy that made it, and a
+// midnight-js accepts a transaction handle only from the copy that made it, and a
 // compiled contract checks runtime objects against the compact-runtime its module
 // imports, so an operation takes everything from one tree: the contract project's when
-// it has midnight-js, else moth's. The artifact's runtime version picks the era: 0.16
-// (compactc 0.31) is a ledger-8 instance, 0.21 (compactc 0.36.0) a ledger-9
-// CompiledContract.
+// it has midnight-js, else moth's. The artifact's declared runtimes pick the era: 0.16
+// (compactc 0.31) is a ledger-8 instance, 0.23 (compactc 0.38) a CompiledContract for
+// ledger 9 or, on on-chain runtime 5.0, ledger 10.
 
 import {createRequire} from 'node:module';
 import {existsSync, readFileSync, realpathSync} from 'node:fs';
@@ -19,13 +19,13 @@ import {resolveProverConfig, type NetworkConfig} from '../types/network.js';
 import {createProofProvider} from '../proof/provider.js';
 import {makeContractWalletProviders, type ContractWalletProviderOptions} from './wallet-provider.js';
 
-type Contracts = typeof import('@midnight-ntwrk/midnight-js/contracts');
-type Types = typeof import('@midnight-ntwrk/midnight-js/types');
-type ProtocolV9 = typeof import('@midnight-ntwrk/midnight-js/protocol/v9');
-type NodeZkConfig = typeof import('@midnight-ntwrk/midnight-js-node-zk-config-provider');
-type IndexerProvider = typeof import('@midnight-ntwrk/midnight-js-indexer-public-data-provider');
-type LevelProvider = typeof import('@midnight-ntwrk/midnight-js-level-private-state-provider');
-type HttpProofProvider = typeof import('@midnight-ntwrk/midnight-js-http-client-proof-provider');
+type Contracts = typeof import('@midnightntwrk/midnight-js/contracts');
+type Types = typeof import('@midnightntwrk/midnight-js/types');
+type ProtocolV9 = typeof import('@midnightntwrk/midnight-js/protocol/v9');
+type NodeZkConfig = typeof import('@midnightntwrk/midnight-js-node-zk-config-provider');
+type IndexerProvider = typeof import('@midnightntwrk/midnight-js-indexer-public-data-provider');
+type LevelProvider = typeof import('@midnightntwrk/midnight-js-level-private-state-provider');
+type HttpProofProvider = typeof import('@midnightntwrk/midnight-js-http-client-proof-provider');
 
 /** midnight-js, as one installed copy. */
 export interface MidnightJs {
@@ -43,13 +43,19 @@ export interface MidnightJs {
 
 /** The provider packages a contract operation needs besides the barrel, all from one copy. */
 const PROVIDER_PACKAGES = [
-  '@midnight-ntwrk/midnight-js-node-zk-config-provider',
-  '@midnight-ntwrk/midnight-js-indexer-public-data-provider',
-  '@midnight-ntwrk/midnight-js-level-private-state-provider',
-  '@midnight-ntwrk/midnight-js-http-client-proof-provider',
+  '@midnightntwrk/midnight-js-node-zk-config-provider',
+  '@midnightntwrk/midnight-js-indexer-public-data-provider',
+  '@midnightntwrk/midnight-js-level-private-state-provider',
+  '@midnightntwrk/midnight-js-http-client-proof-provider',
 ] as const;
 
-const BARREL_MANIFEST = '@midnight-ntwrk/midnight-js/package.json';
+const BARREL_MANIFEST = '@midnightntwrk/midnight-js/package.json';
+
+/** The midnight-js major moth runs contracts with. */
+const MIDNIGHT_JS_MAJOR = '7';
+
+/** Where midnight-js was published before 5.0.2, which moth no longer runs. */
+const RETIRED_BARREL_MANIFEST = '@midnight-ntwrk/midnight-js/package.json';
 
 function assemble(
   projectRoot: string | undefined,
@@ -85,13 +91,13 @@ async function ownMidnightJs(): Promise<MidnightJs> {
     undefined,
     version,
     await Promise.all([
-      import('@midnight-ntwrk/midnight-js/contracts'),
-      import('@midnight-ntwrk/midnight-js/types'),
-      import('@midnight-ntwrk/midnight-js/protocol/v9'),
-      import('@midnight-ntwrk/midnight-js-node-zk-config-provider'),
-      import('@midnight-ntwrk/midnight-js-indexer-public-data-provider'),
-      import('@midnight-ntwrk/midnight-js-level-private-state-provider'),
-      import('@midnight-ntwrk/midnight-js-http-client-proof-provider'),
+      import('@midnightntwrk/midnight-js/contracts'),
+      import('@midnightntwrk/midnight-js/types'),
+      import('@midnightntwrk/midnight-js/protocol/v9'),
+      import('@midnightntwrk/midnight-js-node-zk-config-provider'),
+      import('@midnightntwrk/midnight-js-indexer-public-data-provider'),
+      import('@midnightntwrk/midnight-js-level-private-state-provider'),
+      import('@midnightntwrk/midnight-js-http-client-proof-provider'),
     ]),
   );
 }
@@ -118,7 +124,7 @@ function resolveFreshlyInstalled(projectRequire: NodeJS.Require, projectRoot: st
 
 /**
  * The midnight-js a contract under `projectRoot` runs on: the project's own copy
- * when it has one, else moth's. A project copy must be 5.x and carry the
+ * when it has one, else moth's. A project copy must be 7.x and carry the
  * provider packages too, since a provider from another copy makes handles the
  * project's copy refuses.
  */
@@ -128,16 +134,17 @@ export async function loadMidnightJs(projectRoot: string): Promise<MidnightJs> {
   try {
     manifest = realpathSync(projectRequire.resolve(BARREL_MANIFEST));
   } catch {
+    refuseRetiredMidnightJs(projectRequire, projectRoot);
     return ownMidnightJs();
   }
   if (manifest === realpathSync(ownRequire.resolve(BARREL_MANIFEST))) return ownMidnightJs();
 
   const {version} = JSON.parse(readFileSync(manifest, 'utf8')) as {version: string};
-  if (!version.startsWith('5.')) {
+  if (version.split('.')[0] !== MIDNIGHT_JS_MAJOR) {
     throw new WalletError(
       'INVALID_INPUT',
-      `The contract project at ${projectRoot} has @midnight-ntwrk/midnight-js ${version}, and moth runs ` +
-        `contracts with midnight-js 5. Upgrade the project to midnight-js 5.0.0.`,
+      `The contract project at ${projectRoot} has @midnightntwrk/midnight-js ${version}, and moth runs ` +
+        `contracts with midnight-js ${MIDNIGHT_JS_MAJOR}. Upgrade the project to midnight-js ${MIDNIGHT_JS_MAJOR}.`,
     );
   }
   const resolve = (spec: string) => resolveFreshlyInstalled(projectRequire, projectRoot, spec);
@@ -163,11 +170,32 @@ export async function loadMidnightJs(projectRoot: string): Promise<MidnightJs> {
     projectRoot,
     version,
     (await Promise.all([
-      load(resolve('@midnight-ntwrk/midnight-js/contracts')),
-      load(resolve('@midnight-ntwrk/midnight-js/types')),
-      load(resolve('@midnight-ntwrk/midnight-js/protocol/v9')),
+      load(resolve('@midnightntwrk/midnight-js/contracts')),
+      load(resolve('@midnightntwrk/midnight-js/types')),
+      load(resolve('@midnightntwrk/midnight-js/protocol/v9')),
       ...PROVIDER_PACKAGES.map((spec) => load(resolved.get(spec)!)),
     ])) as Parameters<typeof assemble>[2],
+  );
+}
+
+/**
+ * Refuses a project that has only the retired `@midnight-ntwrk/midnight-js`. Its contracts were
+ * compiled for a runtime moth's midnight-js no longer runs, and its providers would make handles
+ * moth's copy refuses, so running it on moth's copy would only fail later and less clearly.
+ */
+function refuseRetiredMidnightJs(projectRequire: NodeJS.Require, projectRoot: string): void {
+  let manifest: string;
+  try {
+    manifest = projectRequire.resolve(RETIRED_BARREL_MANIFEST);
+  } catch {
+    return;
+  }
+  const {version} = JSON.parse(readFileSync(manifest, 'utf8')) as {version: string};
+  throw new WalletError(
+    'INVALID_INPUT',
+    `The contract project at ${projectRoot} has @midnight-ntwrk/midnight-js ${version}, which is retired. ` +
+      `moth runs contracts with @midnightntwrk/midnight-js ${MIDNIGHT_JS_MAJOR}: move the project's midnight-js ` +
+      `packages to the @midnightntwrk scope at ${MIDNIGHT_JS_MAJOR}.x and recompile its contracts with compactc 0.38.`,
   );
 }
 
@@ -180,16 +208,28 @@ export function publicDataProviderFor(midnightJs: MidnightJs, network: Pick<Netw
 }
 
 /** The ledger era a contract runs on. */
-export type ContractEra = 'v8' | 'v9';
+export type ContractEra = 'v8' | 'v9' | 'v10';
 
-/** The era midnight-js places a contract on, by the compact-runtime version its artifacts declare. */
-export function contractEraOf(runtimeVersion: string): ContractEra {
+/**
+ * The era midnight-js places a contract on, by the runtimes its artifacts declare. compactc 0.38
+ * declares compact-runtime 0.23 for both of its ledgers, so the on-chain runtime its manifest
+ * names tells them apart: 4.0 is ledger 9, 5.0 ledger 10, and none at all reads as ledger 9.
+ */
+export function contractEraOf(runtimeVersion: string, onchainRuntimeVersion?: string): ContractEra {
   if (runtimeVersion.startsWith('0.16.')) return 'v8';
-  if (runtimeVersion.startsWith('0.21.')) return 'v9';
+  if (runtimeVersion.startsWith('0.23.')) {
+    if (onchainRuntimeVersion === undefined || onchainRuntimeVersion.startsWith('4.0')) return 'v9';
+    if (onchainRuntimeVersion.startsWith('5.0')) return 'v10';
+    throw new WalletError(
+      'INVALID_INPUT',
+      `The contract was compiled for on-chain runtime ${onchainRuntimeVersion}. midnight-js ${MIDNIGHT_JS_MAJOR} runs ` +
+        `compactc 0.38 contracts on on-chain runtime 4.0 (ledger 9) or 5.0 (ledger 10).`,
+    );
+  }
   throw new WalletError(
     'INVALID_INPUT',
-    `The contract was compiled for compact-runtime ${runtimeVersion}. midnight-js 5 runs contracts compiled ` +
-      `for runtime 0.16 (compactc 0.31, ledger 8) or 0.21 (compactc 0.36.0, ledger 9); recompile it with one of those.`,
+    `The contract was compiled for compact-runtime ${runtimeVersion}. midnight-js ${MIDNIGHT_JS_MAJOR} runs contracts ` +
+      `compiled for runtime 0.16 (compactc 0.31, ledger 8) or 0.23 (compactc 0.38, ledger 9 or 10); recompile it with one of those.`,
   );
 }
 
@@ -227,7 +267,10 @@ export async function openContract(options: OpenContractOptions): Promise<Contra
   // compactc 0.31 writes no integrity manifest, so a bundle without one is
   // accepted; a manifest that is there must still cover every artifact.
   const zkConfigProvider = new midnightJs.NodeZkConfigProvider(managedDir, {verify: 'require-if-present'});
-  const era = contractEraOf(await zkConfigProvider.getArtifactRuntimeVersion());
+  const era = contractEraOf(
+    await zkConfigProvider.getArtifactRuntimeVersion(),
+    await zkConfigProvider.getArtifactOnchainRuntimeVersion(),
+  );
   const prover = resolveProverConfig(network);
 
   const contractName = basename(managedDir);
@@ -268,6 +311,7 @@ export async function openContract(options: OpenContractOptions): Promise<Contra
   };
 
   const witnesses = typeof options.witnesses === 'function' ? options.witnesses(walletProvider) : options.witnesses;
+  // Ledger 9 and ledger 10 contracts share compact-js's era-free CompiledContract.
   const {CompiledContract} = midnightJs;
   const compiledContract =
     era === 'v8'

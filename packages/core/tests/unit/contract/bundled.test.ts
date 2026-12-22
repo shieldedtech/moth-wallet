@@ -12,9 +12,13 @@ import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {createKeystore} from '@midnightntwrk/wallet-sdk/unshielded';
 import {ZswapSecretKeys} from '@midnightntwrk/ledger-v8';
-import {ContractOperation, ContractState} from '@midnight-ntwrk/compact-runtime';
+import {ContractOperation, ContractState} from '@midnightntwrk/compact-runtime-v1';
+import {
+  ContractOperation as V10ContractOperation,
+  ContractState as V10ContractState,
+} from '@midnightntwrk/compact-runtime-v2';
 import type {WalletFacade} from '@midnightntwrk/wallet-sdk/facade';
-import {SerializedContractState} from '@midnight-ntwrk/midnight-js/types';
+import {SerializedContractState} from '@midnightntwrk/midnight-js/types';
 import {
   BUNDLED_CONTRACT_PROJECT_DIR,
   bundledContractBuild,
@@ -30,10 +34,14 @@ import {WalletError} from '../../../src/types/errors.js';
 import type {NetworkConfig} from '../../../src/types/network.js';
 
 const CONTRACTS: readonly BundledContractName[] = ['moth-ft', 'receive-unshielded'];
-const ERAS: readonly ContractEra[] = ['v8', 'v9'];
-const RUNTIME = {v8: {specifier: 'compact-runtime-ledger8', version: '0.16.0'}, v9: {specifier: '@midnight-ntwrk/compact-runtime', version: '0.21.0'}};
-// midnight-js maps node 1.x protocol versions to ledger 8 and 2.x to ledger 9.
-const PROTOCOL_VERSION = {v8: 1_000_000, v9: 2_000_000};
+const ERAS: readonly ContractEra[] = ['v8', 'v9', 'v10'];
+const RUNTIME = {
+  v8: {specifier: 'compact-runtime-ledger8', version: '0.16.0'},
+  v9: {specifier: '@midnightntwrk/compact-runtime-v1', version: '0.23.0'},
+  v10: {specifier: '@midnightntwrk/compact-runtime-v2', version: '0.23.0'},
+};
+// midnight-js maps node 1.x protocol versions to ledger 8, 2.x to ledger 9 and 3.x to ledger 10.
+const PROTOCOL_VERSION = {v8: 1_000_000, v9: 2_000_000, v10: 3_000_000};
 
 describe('the bundled builds', () => {
   for (const name of CONTRACTS) {
@@ -50,7 +58,12 @@ describe('the bundled builds', () => {
 
         const midnightJs = await loadMidnightJs(BUNDLED_CONTRACT_PROJECT_DIR);
         const zkConfigProvider = new midnightJs.NodeZkConfigProvider(artifactPath, {verify: 'require-if-present'});
-        expect(contractEraOf(await zkConfigProvider.getArtifactRuntimeVersion())).toBe(era);
+        expect(
+          contractEraOf(
+            await zkConfigProvider.getArtifactRuntimeVersion(),
+            await zkConfigProvider.getArtifactOnchainRuntimeVersion(),
+          ),
+        ).toBe(era);
       });
     }
   }
@@ -83,8 +96,12 @@ async function fakeIndexer(head: ContractEra, state?: SerializedContractState) {
 }
 
 async function initialLedgerParameters(era: ContractEra): Promise<string> {
-  const ledger = era === 'v8' ? await import('@midnightntwrk/wallet-sdk/ledger/v8') : await import('@midnightntwrk/wallet-sdk/ledger/v9');
-  return Buffer.from(ledger.LedgerParameters.initialParameters().serialize()).toString('hex');
+  const ledger = {
+    v8: () => import('@midnightntwrk/wallet-sdk/ledger/v8'),
+    v9: () => import('@midnightntwrk/wallet-sdk/ledger/v9'),
+    v10: () => import('@midnightntwrk/wallet-sdk/ledger/v10'),
+  }[era];
+  return Buffer.from((await ledger()).LedgerParameters.initialParameters().serialize()).toString('hex');
 }
 
 describe('bundledContractForDeploy', () => {
@@ -166,9 +183,9 @@ describe('choosing the build of a deployed contract', () => {
     });
   }
 
-  // At the fork the network rewrites every contract state for ledger 9 and keeps its verifier
-  // keys, so a contract deployed before it still takes the ledger-8 build afterwards.
-  it('calls a contract deployed before the fork through the ledger-8 build after it', async () => {
+  // At each fork the network rewrites every contract state for the next ledger and keeps its
+  // verifier keys, so a contract deployed before it still takes the earlier build afterwards.
+  it('calls a contract deployed before the v9 fork through the ledger-8 build after it', async () => {
     const midnightJs = await loadMidnightJs(BUNDLED_CONTRACT_PROJECT_DIR);
     const state = ContractState.deserialize(deployed.v9!.serialize());
     for (const [circuitId, verifierKey] of await verifierKeysOf(bundledContractBuild('moth-ft', 'v8'))) {
@@ -184,11 +201,26 @@ describe('choosing the build of a deployed contract', () => {
     );
   });
 
-  it('refuses a contract that holds the keys of neither build', async () => {
+  it('calls a contract deployed before the v10 fork through the ledger-9 build after it', async () => {
+    const midnightJs = await loadMidnightJs(BUNDLED_CONTRACT_PROJECT_DIR);
+    const state = V10ContractState.deserialize(deployed.v10!.serialize());
+    for (const [circuitId, verifierKey] of await verifierKeysOf(bundledContractBuild('moth-ft', 'v9'))) {
+      const operation = new V10ContractOperation();
+      operation.verifierKey = verifierKey;
+      state.setOperation(circuitId, operation);
+    }
+    const translated = SerializedContractState.fromBytes('v10', state.serialize());
+
+    await expect(bundledContractForState(midnightJs, 'moth-ft', translated, address)).resolves.toEqual(
+      bundledContractBuild('moth-ft', 'v9'),
+    );
+  });
+
+  it('refuses a contract that holds the keys of none of the builds', async () => {
     const midnightJs = await loadMidnightJs(BUNDLED_CONTRACT_PROJECT_DIR);
     const refused = bundledContractForState(midnightJs, 'receive-unshielded', deployed.v9, address);
     await expect(refused).rejects.toThrow(WalletError);
-    await expect(refused).rejects.toThrow(/holds the verifier keys of neither build of receive-unshielded/);
+    await expect(refused).rejects.toThrow(/holds the verifier keys of none of the builds of receive-unshielded/);
   });
 
   for (const era of ERAS) {

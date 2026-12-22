@@ -1,0 +1,61 @@
+{
+  "manifest-version": "1",
+  "compiler-version": "0.38.0-rc.1",
+  "compiler-commit": "cdf873dcc302ac7f9197df602631086df7cab81f",
+  "language-version": "0.30.0",
+  "runtime-version": "0.23.0",
+  "onchain-runtime-version": "5.0",
+  "zkir-version": "4.0",
+  "compiler": {
+    "type": "directory",
+    "contract-info.json": {
+      "type": "file",
+      "size": 560,
+      "hash": "1768b431d1921222d10333a8dde5b87cdab120ed9e387758a1f9deee5551999e"
+    }
+  },
+  "contract": {
+    "type": "directory",
+    "index.d.ts": {
+      "type": "file",
+      "size": 1354,
+      "hash": "688fed48a25a17705d76a7a9a3bec47e0b0e6e064ff0125c02aaed81afadb6d0"
+    },
+    "index.js": {
+      "type": "file",
+      "size": 16810,
+      "hash": "82272feb1582eda9a5c9de852d9e3a3b4ae555f40486af82b6d9336787e7e985"
+    },
+    "index.js.map": {
+      "type": "file",
+      "size": 749,
+      "hash": "61caa5e27754c7c2e848776692642a275798ab0c63579762f6548082ecd334b1"
+    }
+  },
+  "zkir": {
+    "type": "directory",
+    "takeNight.bzkir": {
+      "type": "file",
+      "size": 508,
+      "hash": "f54bb364cf4290fb131364513994bc89601342c261b48afc7be9fc2b481e5ef4"
+    },
+    "takeNight.zkir": {
+      "type": "file",
+      "size": 1495,
+      "hash": "960c899077af27a4f330ad39e769423026b15e825308a43fd3a8c42323b1e096"
+    }
+  },
+  "keys": {
+    "type": "directory",
+    "takeNight.prover": {
+      "type": "file",
+      "size": 139368,
+      "hash": "cc1cf58703847aef58beb19dbd377b4a5823f2e12665dfd4d0f6ba4432e5a9fa"
+    },
+    "takeNight.verifier": {
+      "type": "file",
+      "size": 1356,
+      "hash": "39489aa9be221cbb6f0389efff5c6df7a17dea5e1a1942223b8997b49a976029"
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "manifest-version": "1",
+  "compiler-version": "0.38.0-rc.1",
+  "compiler-commit": "cdf873dcc302ac7f9197df602631086df7cab81f",
+  "language-version": "0.30.0",
+  "runtime-version": "0.23.0",
+  "onchain-runtime-version": "5.0",
+  "zkir-version": "4.0",
+  "compiler": {
+    "type": "directory",
+    "contract-info.json": {
+      "type": "file",
+      "size": 2734,
+      "hash": "e789a65b306d5655ccec8d41884ca4c73afc92a7a0697960cb7561e9b3013f9b"
+    }
+  },
+  "contract": {
+    "type": "directory",
+    "index.d.ts": {
+      "type": "file",
+      "size": 3278,
+      "hash": "791a0d5e9da4b4596014ebcf0dd26bde85a276f2c8e02da2f9b3873a376c3527"
+    },
+    "index.js": {
+      "type": "file",
+      "size": 56678,
+      "hash": "8dfe9c7d4683ddfffe762edda2c78647738695dd245393a5040756258c92ee67"
+    },
+    "index.js.map": {
+      "type": "file",
+      "size": 2289,
+      "hash": "14425218c941b7bf98abf0988fcf3220cb21bcf41e71ffe5272dcc3d0faec906"
+    }
+  },
+  "zkir": {
+    "type": "directory",
+    "mintShielded.bzkir": {
+      "type": "file",
+      "size": 1970,
+      "hash": "43715d041dc41fecc06ef2bda248c246208cd6a8484b4acf90cb2f3144a9b466"
+    },
+    "mintShielded.zkir": {
+      "type": "file",
+      "size": 6256,
+      "hash": "49a5abc99f5b92f40880c7f6654208da366d5a915a7185953a7edc256c36c3ef"
+    },
+    "mintUnshielded.bzkir": {
+      "type": "file",
+      "size": 1333,
+      "hash": "6c678bac855cf59f733a129ef9f21457852f192adf2fd2ce1643ae4602258987"
+    },
+    "mintUnshielded.zkir": {
+      "type": "file",
+      "size": 3928,
+      "hash": "153529d62b410b3700df7c29f23f49da368bad73eb2e176bf5c582edcd7a3682"
+    }
+  },
+  "keys": {
+    "type": "directory",
+    "mintShielded.prover": {
+      "type": "file",
+      "size": 5432617,
+      "hash": "9f905cb7d41da965b72354844adc548a8da81a0cfcc57d87aea598c27818d8fc"
+    },
+    "mintShielded.verifier": {
+      "type": "file",
+      "size": 2124,
+      "hash": "8df939efc501f3a25ab7c417a840b303d12869364e1e3f8b7ec52c5f63f645ff"
+    },
+    "mintUnshielded.prover": {
+      "type": "file",
+      "size": 2815034,
+      "hash": "99768aa82037f608bafb627df4d7c4cf0aae927909d7d1fce947a31714788e88"
+    },
+    "mintUnshielded.verifier": {
+      "type": "file",
+      "size": 2124,
+      "hash": "bfc14b4464f383708d052750c989c95a32a3b1913e51452d2dd1cde96e209d25"
+    }
+  }
+}

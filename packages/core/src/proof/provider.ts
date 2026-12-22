@@ -1,5 +1,5 @@
 import * as ledger from '@midnightntwrk/ledger-v8';
-import {httpClientProvingProvider, httpClientProofProvider} from '@midnight-ntwrk/midnight-js-http-client-proof-provider';
+import {httpClientProvingProvider, httpClientProofProvider} from '@midnightntwrk/midnight-js-http-client-proof-provider';
 import {
   createProofProviderFromProvingProviders,
   parseContractKeyLocation,
@@ -7,7 +7,7 @@ import {
   ZKConfigRegistry,
   type KeyMaterialProvider,
   type ProofProvider,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {
   provingProvider as zkirV2ProvingProvider,
   type KeyMaterialProvider as WasmKeyMaterialProvider,
@@ -77,8 +77,9 @@ export type {WasmKeyMaterialProvider};
 
 /**
  * The ZKIR version a circuit is written in, which picks the zkir package that proves it:
- * compactc 0.31 and the SDK's ledger-v8/v9 circuits emit ZKIR v2, compactc 0.36 emits ZKIR v3,
- * and ledger-v10's own circuits are ZKIR v4.
+ * compactc 0.31 and the SDK's ledger-v8/v9 circuits emit ZKIR v2, a ledger-9 build of compactc
+ * 0.36 or 0.38 emits ZKIR v3, and ledger-v10's own circuits and compactc 0.38's ledger-10 builds
+ * are ZKIR v4.
  */
 export type ZkirVersion = 'v2' | 'v3' | 'v4';
 
@@ -87,8 +88,12 @@ export type ZkirVersion = 'v2' | 'v3' | 'v4';
 const ZKIR_V3_HEADER = new TextEncoder().encode('midnight:ir-source[v3-generic]:');
 const ZKIR_V4_HEADER = new TextEncoder().encode('midnight:ir-source[v4-generic]:');
 
-const beginsWith = (ir: Uint8Array, header: Uint8Array): boolean =>
-  ir.length >= header.length && header.every((byte, i) => ir[i] === byte);
+// Ledger 10 tags its proof preimages, and the proof server reads them in a framing of their own;
+// ledger 8 and 9 share the untagged one.
+const LEDGER10_PREIMAGE_HEADER = new TextEncoder().encode('midnight:proof-preimage[v2]:');
+
+const beginsWith = (bytes: Uint8Array, header: Uint8Array): boolean =>
+  bytes.length >= header.length && header.every((byte, i) => bytes[i] === byte);
 
 /** The ZKIR version of a circuit's binary IR (`.bzkir`), read from its header. */
 export function zkirVersionOf(ir: Uint8Array): ZkirVersion {
@@ -212,26 +217,34 @@ function zkirDispatchingProvider(keys: CircuitKeySource): ledger.ProvingProvider
   };
 }
 
+/** The ledger era whose proof-server framing a preimage is sent in, read from its header. */
+export function preimageEra(preimage: Uint8Array): 'v9' | 'v10' {
+  return beginsWith(preimage, LEDGER10_PREIMAGE_HEADER) ? 'v10' : 'v9';
+}
+
 /** Build the low-level provider used by contracts and the dApp connector. */
 export function createProvingProvider(
   config: ProverConfig,
   keyMaterialProvider: KeyMaterialProvider,
 ): ledger.ProvingProvider {
   if (config.type === 'server') {
-    // A client per key location, since each answers its circuit from that location's keys.
+    // A client per key location and era: each answers its circuit from that location's keys, in
+    // the framing of the ledger that wrote the preimage.
     const clients = new Map<string, ledger.ProvingProvider>();
-    const clientFor = (keyLocation: string) => {
-      let client = clients.get(keyLocation);
+    const clientFor = (keyLocation: string, preimage: Uint8Array) => {
+      const era = preimageEra(preimage);
+      const key = `${era} ${keyLocation}`;
+      let client = clients.get(key);
       if (!client) {
-        client = httpClientProvingProvider(config.url, new KeyMaterialZkConfigProvider(keyMaterialProvider, keyLocation));
-        clients.set(keyLocation, client);
+        client = httpClientProvingProvider(era, config.url, new KeyMaterialZkConfigProvider(keyMaterialProvider, keyLocation));
+        clients.set(key, client);
       }
       return client;
     };
     return {
-      check: (preimage, keyLocation) => clientFor(keyLocation).check(preimage, keyLocation),
+      check: (preimage, keyLocation) => clientFor(keyLocation, preimage).check(preimage, keyLocation),
       prove: (preimage, keyLocation, overwriteBindingInput) =>
-        clientFor(keyLocation).prove(preimage, keyLocation, overwriteBindingInput),
+        clientFor(keyLocation, preimage).prove(preimage, keyLocation, overwriteBindingInput),
     };
   }
   return zkirDispatchingProvider(wasmKeyMaterialProvider(keysFrom(keyMaterialProvider)));
@@ -257,8 +270,8 @@ const ownProofProviderKit: ProofProviderKit = {
 };
 
 /**
- * A contract's keys under the locations the ledger names them with. midnight-js 5 names a call's
- * circuit `contract:<address>/<circuit>?vk=<hash>` in both eras, which resolves through its
+ * A contract's keys under the locations the ledger names them with. midnight-js names a call's
+ * circuit `contract:<address>/<circuit>?vk=<hash>` in every era, which resolves through its
  * verifier-key join as its proof-server client does; a bare circuit name is read as it stands.
  */
 function keysFromZkConfig(zkConfigProvider: ZKConfigProvider<string>, kit: ProofProviderKit): ContractKeys {
@@ -274,8 +287,9 @@ function keysFromZkConfig(zkConfigProvider: ZKConfigProvider<string>, kit: Proof
 }
 
 /**
- * Build the Midnight.js proof provider for contracts of both ledger eras. In process, each
- * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for compactc 0.36.
+ * Build the Midnight.js proof provider for contracts of every ledger era. In process, each
+ * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for a ledger-9
+ * build of compactc 0.38, zkir-v4 for its ledger-10 build.
  */
 export function createProofProvider(
   config: ProverConfig,
@@ -286,7 +300,7 @@ export function createProofProvider(
     return kit.httpClientProofProvider({url: config.url, zkConfigProvider});
   }
   const provider = zkirDispatchingProvider(wasmKeyMaterialProvider(keysFromZkConfig(zkConfigProvider, kit)));
-  return kit.createProofProviderFromProvingProviders({v8: provider, v9: provider});
+  return kit.createProofProviderFromProvingProviders({v8: provider, v9: provider, v10: provider});
 }
 
 type EitherLike<R> = {readonly _tag: 'Left'; readonly left: unknown} | {readonly _tag: 'Right'; readonly right: R};
