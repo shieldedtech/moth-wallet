@@ -35,6 +35,16 @@ The English catalog (`messages/`) is the source of truth. Shipped locales live i
   - `status_provingLocal`, `status_provingLocalDetail`, `status_pendingLocalTime` — prover
     guidance (where proving runs, how long local proving takes). The `status_*` chrome
     keys around them (elapsed clock, background-banner labels) are AI-assisted drafts.
+  - `approval_addNetwork`, `approval_addNetworkTitle`, `approval_addNetworkSubtitle`,
+    `approval_addNetworkNote`, `approval_networkNameLabel`, `approval_networkIdLabel`,
+    `approval_indexerHttpLabel`, `approval_indexerWsLabel`, `approval_submissionLabel`,
+    `approval_transportNode`, `approval_transportHttp`, `approval_dustLabel`,
+    `approval_dustEnabled`, `approval_dustDisabled`, `approval_genesisHashLabel`,
+    `approval_connectSwitchNotice`, `approval_connectSwitchChooseNotice`,
+    `approval_connectChooseNetwork`, `approval_connectTargetLabel`,
+    `network_customTitle`, `network_customRemove`, `network_customNoDust`
+    — MIP-0042 network-management approval & settings copy (security-sensitive endpoint/switch
+    disclosures, intentionally kept in English pending native-speaker review).
 
 - **Verbatim by design** (correct as English in every locale — do NOT translate):
   protocol terms *Shielded* / *Unshielded* / *WASM* / *NIGHT* / *DUST*, `mn_…` address

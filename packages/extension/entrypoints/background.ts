@@ -4,7 +4,8 @@ import { BALANCES_PORT, CONNECTOR_PORT, SETUP_PORT } from '../lib/messaging/prot
 import { registerHandlers, enforceAutoLock } from '../lib/background/handlers';
 import { applyNodeAuthHeader } from '../lib/background/node-auth-header';
 import { registerConnectorHandlers } from '../lib/background/connector-handlers';
-import { watchApprovalWindows, watchRequester } from '../lib/background/approvals';
+import { requesterKey, watchApprovalWindows, watchRequester } from '../lib/background/approvals';
+import { registerConnectorPort } from '../lib/background/connector-sessions';
 import { getSession } from '../lib/background/session';
 import { addPort, addSetupPort, startSync, registerSyncEvents, reconcileStartup } from '../lib/background/sync-service';
 import { getNetworkConfig, getSettings } from '../lib/background/settings';
@@ -52,6 +53,7 @@ export default defineBackground({
       }
       if (port.name === CONNECTOR_PORT) {
         watchRequester(port);
+        registerConnectorPort(requesterKey(port.sender as Parameters<typeof requesterKey>[0]), port);
         return;
       }
       if (port.name !== BALANCES_PORT) return;

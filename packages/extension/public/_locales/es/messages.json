@@ -2368,5 +2368,71 @@
   },
   "dust_deregisteredSubWallet": {
     "message": "Your $1 is deregistered. $2 from other sources keeps refilling; register again anytime."
+  },
+  "approval_addNetwork": {
+    "message": "Add network"
+  },
+  "approval_addNetworkTitle": {
+    "message": "Add network?"
+  },
+  "approval_addNetworkSubtitle": {
+    "message": "$1 wants to save a network in Moth."
+  },
+  "approval_addNetworkNote": {
+    "message": "Adding a network saves its settings without switching your active network or granting site access."
+  },
+  "approval_networkNameLabel": {
+    "message": "Name"
+  },
+  "approval_networkIdLabel": {
+    "message": "Network ID"
+  },
+  "approval_indexerHttpLabel": {
+    "message": "Indexer HTTP"
+  },
+  "approval_indexerWsLabel": {
+    "message": "Indexer WebSocket"
+  },
+  "approval_submissionLabel": {
+    "message": "Submission"
+  },
+  "approval_transportNode": {
+    "message": "Node RPC"
+  },
+  "approval_transportHttp": {
+    "message": "HTTP relay"
+  },
+  "approval_dustLabel": {
+    "message": "DUST fees"
+  },
+  "approval_dustEnabled": {
+    "message": "Enabled"
+  },
+  "approval_dustDisabled": {
+    "message": "Disabled (no DUST)"
+  },
+  "approval_genesisHashLabel": {
+    "message": "First-block hash"
+  },
+  "approval_connectSwitchNotice": {
+    "message": "Approving will switch from $1 to $2."
+  },
+  "approval_connectSwitchChooseNotice": {
+    "message": "Approving will switch from $1 to the network you choose below."
+  },
+  "approval_connectChooseNetwork": {
+    "message": "Choose a network"
+  },
+  "approval_connectTargetLabel": {
+    "message": "Network"
+  },
+  "network_customTitle": {
+    "message": "Added networks"
+  },
+  "network_customRemove": {
+    "message": "Remove"
+  },
+  "network_customNoDust": {
+    "message": "No DUST"
   }
 }

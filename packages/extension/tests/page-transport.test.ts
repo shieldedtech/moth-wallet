@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   PAGE_REQUEST_EVENT,
   createPageClient,
+  isPageEvent,
   isPageRequest,
   isPageResponse,
   type PageRequestEnvelope,
@@ -91,8 +92,23 @@ describe('page transport', () => {
     }
   });
 
+  it('forwards optional connectionId and validates event envelopes', async () => {
+    const { client, posted, respond } = setup();
+    const call = client.request('getConfiguration', '[]', 1_000, 'conn-1');
+    expect(posted[0]?.connectionId).toBe('conn-1');
+    respond({ __moth: true, dir: 'cs->page', id: posted[0]!.id, ok: true, resultJson: '{}' });
+    await expect(call).resolves.toBe('{}');
+
+    expect(isPageEvent({ __moth: true, dir: 'cs->page', event: 'networkChange' })).toBe(true);
+    expect(isPageEvent({ __moth: true, dir: 'page->cs', event: 'networkChange' })).toBe(false);
+    expect(isPageEvent({ __moth: true, dir: 'cs->page', event: 'other' })).toBe(false);
+    expect(isPageEvent(null)).toBe(false);
+  });
+
   it('envelope guards reject foreign shapes', () => {
     expect(isPageRequest({ __moth: true, dir: 'page->cs', id: 'x', method: 'connect', paramsJson: '[]' })).toBe(true);
+    expect(isPageRequest({ __moth: true, dir: 'page->cs', id: 'x', method: 'connect', paramsJson: '[]', connectionId: 'c1' })).toBe(true);
+    expect(isPageRequest({ __moth: true, dir: 'page->cs', id: 'x', method: 'connect', paramsJson: '[]', connectionId: 123 })).toBe(false);
     expect(isPageRequest({ dir: 'page->cs', id: 'x', method: 'connect', paramsJson: '[]' })).toBe(false);
     expect(isPageRequest(null)).toBe(false);
     expect(isPageResponse({ __moth: true, dir: 'cs->page', id: 'x', ok: true })).toBe(true);

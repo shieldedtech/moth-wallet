@@ -7,6 +7,7 @@ import type { WalletInfo, TxStage, ProverConfig } from '@shieldedtech/moth-brows
 import type { SerializedConnectorError } from '../connector/errors';
 import type { PendingApproval } from '../background/approvals';
 import type { OriginGrant } from '../background/permissions';
+import type { SavedNetworkProfile } from '../background/network-profiles';
 import type { AddressBookEntry } from '../background/address-book';
 import type { AddressKind } from '../ui/address';
 import type { TimingEntry } from '../background/timings';
@@ -606,14 +607,21 @@ interface ProtocolMap {
   addressBookRemove(data: { id: string }): AddressBookEntry[];
 
   /** dApp connector call relayed by the content script (bigint-JSON payloads). */
-  connectorRequest(data: { method: string; paramsJson: string }):
+  connectorRequest(data: { method: string; paramsJson: string; connectionId?: string }):
     | { ok: true; resultJson: string }
     | { ok: false; error: SerializedConnectorError };
 
   approvalGet(data: { id: string }): { approval: PendingApproval | null; locked: boolean };
-  approvalResolve(data: { id: string; approved: boolean }): void;
+  approvalResolve(data: { id: string; approved: boolean; choice?: string }): void;
   /** The approval currently awaiting a decision, if any (panel checks on mount). */
   approvalPending(): { approval: PendingApproval | null; locked: boolean };
+
+  /** Saved custom MIP-0042 network profiles and the active custom profile key (null = built-in). */
+  networkProfilesList(): { profiles: SavedNetworkProfile[]; activeKey: string | null };
+  /** Switch the unlocked account to a saved custom profile (resyncing on that profile's endpoints). */
+  networkProfileSelect(data: { key: string; resyncApproved: boolean }): SessionStatus;
+  /** Remove a saved custom profile, invalidating its profileIds and revoking its grants. */
+  networkProfileRemove(data: { key: string }): { profiles: SavedNetworkProfile[]; activeKey: string | null };
 
   /** Resolved endpoints for the active network (read-only, for Settings). */
   networkConfigGet(): { id: string; nodeUrl: string; indexerUrl: string; prover: ProverConfig };

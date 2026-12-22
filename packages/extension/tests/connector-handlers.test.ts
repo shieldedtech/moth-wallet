@@ -44,6 +44,7 @@ const preparedPanel = Promise.resolve(true);
 const prepareApprovalPanel = vi.fn<(tabId?: number) => Promise<boolean>>(() => preparedPanel);
 vi.mock('../lib/background/approvals', () => ({
   requestApproval: (...a: unknown[]) => requestApproval(...(a as [])),
+  requestApprovalDecision: async (...a: unknown[]) => ({ approved: await requestApproval(...(a as [])) }),
   prepareApprovalPanel: (tabId?: number) => prepareApprovalPanel(tabId),
   getApproval: vi.fn(),
   getPendingApproval: vi.fn(),
@@ -60,6 +61,10 @@ const endOp = vi.fn();
 vi.mock('../lib/background/sync-service', () => ({
   beginOp: () => beginOp(),
   endOp: () => endOp(),
+  beginTxOp: vi.fn(),
+  endTxOp: vi.fn(),
+  withTxOp: <T>(run: () => Promise<T>) => run(),
+  hasTxOpsInFlight: vi.fn(() => false),
 }));
 
 import { dispatch } from '../lib/background/connector-handlers';
@@ -157,12 +162,12 @@ describe('connector dispatch', () => {
     await updateSettings({ network: 'mainnet' });
     await grant(ORIGIN, 'mainnet');
     await saveSession({ ...SESSION, network: 'mainnet' });
-    expect(await dispatch(ORIGIN, 'connect', ['mainnet'])).toBe(true);
+    expect(await dispatch(ORIGIN, 'connect', ['mainnet'])).toEqual({ connectionId: expect.any(String) });
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
-  it('rejects a network mismatch', async () => {
-    await expect(dispatch(ORIGIN, 'connect', ['preview'])).rejects.toMatchObject({ code: 'InvalidRequest' });
+  it('rejects an unknown network', async () => {
+    await expect(dispatch(ORIGIN, 'connect', ['nonexistent'])).rejects.toMatchObject({ code: 'InvalidRequest' });
   });
 
   it('authorizes the standard proving-provider handshake', async () => {
@@ -350,14 +355,14 @@ describe('connector dispatch', () => {
 
     const connection = dispatch(ORIGIN, 'connect', ['devnet']);
     expect(prepareApprovalPanel).toHaveBeenCalledWith(undefined);
-    expect(await connection).toBe(true);
+    expect(await connection).toEqual({ connectionId: expect.any(String) });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(await isAllowed(ORIGIN)).toBe(true);
   });
 
   it('connect skips the prompt when already allowed and unlocked', async () => {
     await connect();
-    expect(await dispatch(ORIGIN, 'connect', ['devnet'])).toBe(true);
+    expect(await dispatch(ORIGIN, 'connect', ['devnet'])).toEqual({ connectionId: expect.any(String) });
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
@@ -879,7 +884,14 @@ describe('connector dispatch', () => {
     requestApproval.mockResolvedValue(true); // approved, but the wallet stayed locked
 
     await expect(dispatch(ORIGIN, method, [...params])).rejects.toMatchObject({ code: 'Disconnected' });
-    expect(requestApproval).toHaveBeenCalledWith('connect', ORIGIN, { networkId: 'devnet' }, undefined, preparedPanel, undefined);
+    expect(requestApproval).toHaveBeenCalledWith(
+      'connect',
+      ORIGIN,
+      expect.objectContaining({ networkId: 'devnet' }),
+      undefined,
+      preparedPanel,
+      undefined,
+    );
   });
 
   it('connect from a granted origin succeeds once the approval unlocks the wallet', async () => {
@@ -889,7 +901,7 @@ describe('connector dispatch', () => {
       return true;
     });
 
-    await expect(dispatch(ORIGIN, 'connect', ['devnet'])).resolves.toBe(true);
+    await expect(dispatch(ORIGIN, 'connect', ['devnet'])).resolves.toEqual({ connectionId: expect.any(String) });
     expect(requestApproval).toHaveBeenCalledTimes(1);
   });
 

@@ -110,9 +110,13 @@ function deriveForNetwork(keys: Record<number, Uint8Array>, network: string) {
 }
 
 /**
- * Derive all Midnight addresses from a hex seed, for all networks.
+ * Derive all Midnight addresses from a hex seed, for all built-in networks
+ * plus any additional valid Bech32m network IDs (e.g. custom MIP-0042 networks).
  */
-export function deriveAllAddressesFromSeed(seedHex: string): WalletAddresses {
+export function deriveAllAddressesFromSeed(
+  seedHex: string,
+  extraNetworks: readonly string[] = [],
+): WalletAddresses {
   const keys = deriveRawKeys(seedHex);
 
   const ne: Record<string, string> = {};
@@ -121,7 +125,8 @@ export function deriveAllAddressesFromSeed(seedHex: string): WalletAddresses {
   const zs: Record<string, string> = {};
   const md: Record<string, string> = {};
 
-  for (const network of ALL_NETWORKS) {
+  const networks = new Set<string>([...ALL_NETWORKS, ...extraNetworks]);
+  for (const network of networks) {
     const addrs = deriveForNetwork(keys, network);
     ne[network] = addrs.unshielded;
     ni[network] = addrs.unshieldedInternal;

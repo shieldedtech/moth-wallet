@@ -4,6 +4,7 @@
 // here over the offscreen messaging channel.
 
 import { shieldedCoinRows } from '@shieldedtech/moth-wallet/wallet/shielded-coins';
+import { networkStorageKey } from '@shieldedtech/moth-wallet/types/network';
 import { encodeBigintJson } from '../messaging/bigint-json';
 import { sameEndpoints } from '../messaging/network-endpoints';
 import { relayRetry, setRelayUrl } from './relay-socket';
@@ -277,7 +278,7 @@ export async function walletSetNetwork(
   birthday?: number,
 ): Promise<{ address: string; addresses: UnlockedWallet['addresses'] }> {
   // Derive first so invalid input cannot leave the wallet half-moved.
-  const addresses = deriveAllAddressesFromSeed(seedHex);
+  const addresses = deriveAllAddressesFromSeed(seedHex, [network]);
   const address = addresses.nightExternal.bech32m[network];
   if (!address) throw new Error(`Cannot derive an address for network "${network}"`);
 
@@ -365,7 +366,7 @@ export async function syncEnsure(
   /** Set by the background's own start, whose endpoints are the saved ones. */
   opts: { authoritative?: boolean } = {},
 ): Promise<SyncedWallet> {
-  const key = `${network.id}/${walletName}`;
+  const key = `${networkStorageKey(network)}/${walletName}`;
   const { record, started } = await serialized(async () => {
     // An op may carry endpoints read before a settings save, so only the background moves a running engine.
     if (current?.key === key && (!opts.authoritative || sameEndpoints(current.network, network))) {
@@ -402,16 +403,17 @@ async function startEngine(
 ): Promise<SyncRecord> {
   await stopCurrent();
 
-  // Name the socket the backoff wrapper should throttle. Must mirror how core
-  // derives the SDK's relayURL from nodeUrl (sync/wallet-sync.ts), or the
-  // wrapper won't recognise the connection and will pass it straight through.
-  setRelayUrl(network.nodeUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:'));
+  // Name the socket the backoff wrapper should throttle. HTTP relay profiles
+  // submit via fetch and open no node WebSocket.
+  if (network.submissionTransport !== 'http') {
+    setRelayUrl(network.nodeUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:'));
+  }
 
   // Put the packaged reference in place before startWalletSync looks for one.
-  // Only writes when the store has none, so a locally built reference — always
-  // at least as fresh — is never overwritten. A network without a bundled
-  // reference is a no-op and syncs the slow way.
-  await installBundledReference(network.id, new IdbSyncStateStore());
+  // Isolated custom profiles (storageKey set) never share built-in preseed caches.
+  if (!network.storageKey) {
+    await installBundledReference(network.id, new IdbSyncStateStore());
+  }
 
   // Wallets created by the extension store the chain tip at creation time as
   // their birthday; it lets the first sync pre-seed at tip instead of
@@ -601,7 +603,7 @@ export async function shieldedRebuild(
   try {
     emit('os/eventSyncMessage', 'Rebuilding shielded coins…');
     await syncStop();
-    await clearShieldedSyncCache(walletName, network.id, new IdbSyncStateStore());
+    await clearShieldedSyncCache(walletName, networkStorageKey(network), new IdbSyncStateStore());
     await syncEnsure(seedHex, walletName, network);
     return { started: true };
   } finally {
@@ -620,12 +622,13 @@ export async function dustRebuild(
   dustRebuildInFlight = true;
   try {
     const store = new IdbSyncStateStore();
+    const cacheKey = networkStorageKey(network);
     // Stamped for support/debugging — no longer gates anything, since the user
     // asked for this one explicitly.
-    await store.put(dustHealKey(network.id, walletName), String(Date.now())).catch(() => {});
+    await store.put(dustHealKey(cacheKey, walletName), String(Date.now())).catch(() => {});
     emit('os/eventSyncMessage', 'Rebuilding DUST records…');
     await syncStop();
-    await clearDustSyncCache(walletName, network.id, new IdbSyncStateStore());
+    await clearDustSyncCache(walletName, cacheKey, new IdbSyncStateStore());
     await syncEnsure(seedHex, walletName, network);
     return { started: true };
   } finally {
@@ -693,10 +696,11 @@ export async function syncCacheClear(walletName: string, networkIds: string[]): 
 // seeded from it. The DUST-heal stamp goes too, so the rebuild heuristic starts
 // from a clean slate on the new chain.
 export async function syncCacheReset(walletName: string, network: NetworkConfig): Promise<void> {
-  await syncCacheClear(walletName, [network.id]);
+  const cacheKey = networkStorageKey(network);
+  await syncCacheClear(walletName, [cacheKey]);
   const store = new IdbSyncStateStore();
-  await clearEmptyRefCache(network.id, store);
-  await store.delete(dustHealKey(network.id, walletName)).catch(() => {});
+  await clearEmptyRefCache(cacheKey, store);
+  await store.delete(dustHealKey(cacheKey, walletName)).catch(() => {});
 }
 
 export async function balancesGet(
@@ -848,23 +852,30 @@ async function submitRecorded(
   walletName: string,
   transaction: Parameters<typeof submitFinalizedTransaction>[1],
   record: (hash: string) => SubmittedTx,
-  send: () => Promise<string> = () =>
-    submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, transaction)),
+  send?: () => Promise<string>,
 ): Promise<string> {
+  const cacheKey = networkStorageKey(network);
+  const submitOpts = network.submissionTransport === 'http' ? { retry: false } : undefined;
+  const doSend =
+    send ??
+    (() =>
+      network.dust === false
+        ? submitFinalizedTransaction(wallet.facade, transaction, submitOpts)
+        : submitTracked(network, walletName, () => submitFinalizedTransaction(wallet.facade, transaction, submitOpts)));
   const hash = hashOrNull(transaction);
   if (hash) {
-    const write = noteSubmitted(network.id, walletName, record(hash));
+    const write = noteSubmitted(cacheKey, walletName, record(hash));
     if (!(await settledWithin(write, RECORD_WAIT_MS))) {
       // The feed may be read before this lands, and nothing else would tell the panel it has.
       void write.then((saved) => {
-        if (saved && current?.key === `${network.id}/${walletName}`) emit('os/eventActivityChanged', hash);
+        if (saved && current?.key === `${cacheKey}/${walletName}`) emit('os/eventActivityChanged', hash);
       });
     }
   }
   try {
-    return await send();
+    return await doSend();
   } catch (error) {
-    if (hash) await settledWithin(forgetIfNeverSent(wallet, network.id, walletName, hash), RECORD_WAIT_MS);
+    if (hash) await settledWithin(forgetIfNeverSent(wallet, cacheKey, walletName, hash), RECORD_WAIT_MS);
     throw error;
   }
 }
@@ -892,7 +903,7 @@ async function forgetIfNeverSent(
 const PREPARED_MAX = 50;
 const preparedSubmissions = new Map<string, PreparedSubmission>();
 function preparedKey(network: NetworkConfig, walletName: string, hash: string): string {
-  return `${network.id}/${walletName}/${hash}`;
+  return `${networkStorageKey(network)}/${walletName}/${hash}`;
 }
 function rememberPrepared(
   network: NetworkConfig,
@@ -931,6 +942,7 @@ export function sendTokens(
       network.id,
       toRequests(requests),
       (stage) => emit('os/eventTxStage', stage),
+      network.dust === false ? { payFees: false } : undefined,
     );
     emit('os/eventTxStage', 'submitting');
     // The activity feed's pending row is single-output. Record the rich detail
@@ -958,6 +970,7 @@ export function estimateTransferFee(
   network: NetworkConfig,
   requests: TransferRequestDTO[],
 ): Promise<FeeEstimate> {
+  if (network.dust === false) return Promise.resolve({ fee: '0' });
   return enqueueTransferOperation(() => trackOp(async () => {
     const wallet = await syncEnsure(seedHex, walletName, network);
     return estimateUnlessInFlight(wallet.balances.coins, async () => {
@@ -985,6 +998,7 @@ export async function registerDust(
   network: NetworkConfig,
   dustAddress?: string,
 ): Promise<{ txHash: string | null; notYet?: DustNotYet }> {
+  if (network.dust === false) throw new Error('This network operates without DUST');
   return trackOp(async () => {
     await ensureProver(network);
     const wallet = await syncEnsure(seedHex, walletName, network);
@@ -1000,8 +1014,9 @@ export async function registerDust(
       if (finalized) {
         emit('os/eventTxStage', 'submitting');
         // Recorded before it is sent, so a refusal by the node still has a row in the feed.
+        const submitOpts = network.submissionTransport === 'http' ? { retry: false } : undefined;
         txHash = await submitRecorded(wallet, network, walletName, finalized, dustSubmission('register'), () =>
-          submitFinalizedTransaction(wallet.facade, finalized));
+          submitFinalizedTransaction(wallet.facade, finalized, submitOpts));
       }
       dustSpendHealthTracker(network.id, walletName).recordSuccess();
     } catch (e) {
@@ -1035,6 +1050,7 @@ export async function deregisterDust(
   walletName: string,
   network: NetworkConfig,
 ): Promise<{ txHash: string }> {
+  if (network.dust === false) throw new Error('This network operates without DUST');
   return trackOp(async () => {
     await ensureProver(network);
     const wallet = await syncEnsure(seedHex, walletName, network);
@@ -1046,8 +1062,9 @@ export async function deregisterDust(
         (stage) => emit('os/eventTxStage', stage),
       );
       emit('os/eventTxStage', 'submitting');
+      const submitOpts = network.submissionTransport === 'http' ? { retry: false } : undefined;
       return submitRecorded(wallet, network, walletName, finalized, dustSubmission('deregister'), () =>
-        submitFinalizedTransaction(wallet.facade, finalized));
+        submitFinalizedTransaction(wallet.facade, finalized, submitOpts));
     });
     return { txHash };
   });
@@ -1084,7 +1101,7 @@ export async function transferBuild(
       network.id,
       toRequests(requests),
       (stage) => emit('os/eventTxStage', stage),
-      { payFees },
+      { payFees: network.dust === false ? false : payFees },
     );
     const single = requests.length === 1 ? requests[0] : undefined;
     rememberPrepared(network, walletName, finalized, {
@@ -1099,7 +1116,7 @@ export async function transferBuild(
  *  this network. The approval prompt can run before any wallet is synced, and
  *  then the summary decides the ledger version from the bytes alone. */
 async function activeVersionIfSynced(network: NetworkConfig) {
-  if (!current?.key.startsWith(`${network.id}/`)) return undefined;
+  if (!current?.key.startsWith(`${networkStorageKey(network)}/`)) return undefined;
   try {
     return await activeProtocolVersion((await current.synced).facade);
   } catch {
@@ -1155,6 +1172,7 @@ export async function balanceTransaction(
     const wallet = await connectorWallet(seedHex, walletName, network);
     // Read before balancing: a balanced transaction has no deficits left to report.
     const spends = await connectorSpends(network, txHex, sealed);
+    const effectivePayFees = network.dust === false ? false : payFees;
     const finalized = await coreBalanceTransaction(
       wallet.facade,
       activeWalletKeys(),
@@ -1162,7 +1180,7 @@ export async function balanceTransaction(
       fromHex(txHex),
       sealed,
       (stage) => emit('os/eventTxStage', stage),
-      { tokenKindsToBalance: payFees ? 'all' : ['shielded', 'unshielded'] },
+      { tokenKindsToBalance: effectivePayFees ? 'all' : ['shielded', 'unshielded'] },
     );
     rememberPrepared(network, walletName, finalized, { spends });
     return { txHex: toHex(finalized.serialize()) };
@@ -1189,7 +1207,7 @@ export async function makeIntent(
       toSwapInputs(inputs),
       toRequests(outputs),
       (stage) => emit('os/eventTxStage', stage),
-      { payFees },
+      { payFees: network.dust === false ? false : payFees },
     );
     return { txHex: toHex(intent.serialize()) };
   });
@@ -1332,7 +1350,7 @@ function ownUnshieldedAddress(seedHex: string, networkId: string): string {
   if (cachedOwnAddress?.key !== key) {
     cachedOwnAddress = {
       key,
-      address: deriveAllAddressesFromSeed(seedHex).nightExternal.bech32m[networkId] ?? '',
+      address: deriveAllAddressesFromSeed(seedHex, [networkId]).nightExternal.bech32m[networkId] ?? '',
     };
   }
   return cachedOwnAddress.address;
@@ -1353,14 +1371,15 @@ export async function activityGet(
   const ownAddress = ownUnshieldedAddress(seedHex, network.id);
 
   const store = new IdbSyncStateStore();
-  const submissions = await loadSubmissions(store, network.id, walletName);
+  const cacheKey = networkStorageKey(network);
+  const submissions = await loadSubmissions(store, cacheKey, walletName);
   const { entries: merged, prune } = mergeSubmissions(
     deriveActivity(withoutUnsentRejections(entries, submissions), ownAddress),
     submissions,
     Date.now(),
   );
   if (prune.length > 0) {
-    await forgetSubmissions(store, network.id, walletName, prune).catch(() => {});
+    await forgetSubmissions(store, cacheKey, walletName, prune).catch(() => {});
   }
   return serializeActivity(merged);
 }

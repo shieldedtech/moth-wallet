@@ -18,7 +18,14 @@ import {coinSelectionFor, type CoinSelectionStrategy} from './coin-selection.js'
 import {UnshieldedWallet, PublicKey, createKeystore} from '@midnightntwrk/wallet-sdk/unshielded';
 import {InMemoryTransactionHistoryStorage, type FinalizedTx} from '@midnightntwrk/wallet-sdk';
 import {WalletEntrySchema, lifecycleTransactionTraits, mergeWalletEntries} from '@midnightntwrk/wallet-sdk/facade';
-import {resolveProverConfig, type NetworkConfig} from '../types/network.js';
+import {
+  networkIndexerWsUrl,
+  networkStorageKey,
+  resolveProverConfig,
+  type NetworkConfig,
+} from '../types/network.js';
+import {makeHttpSubmissionService} from '../network/http-submission.js';
+import {createNoDustWallet} from './no-dust-wallet.js';
 import {createWalletProvingService} from '../proof/provider.js';
 import {NIGHT_TOKEN_ID, formatNight} from '../types/tokens.js';
 import {formatDustBalance} from '../wallet/balance-format.js';
@@ -489,19 +496,33 @@ export async function startWalletSync(
   onProgress?.('Deriving keys...');
 
   const name = walletName ?? 'default';
+  const cacheKey = networkStorageKey(network);
+  const dustEnabled = network.dust !== false;
+
+  // MIP-0042: verify pinned chain identity before using any saved profile state.
+  if (network.genesisHash) {
+    const foundHash = await new IndexerClient(network.indexerUrl).getGenesisHash();
+    if (foundHash !== network.genesisHash.toLowerCase()) {
+      throw new Error(
+        `Indexer at ${network.indexerUrl} serves a different chain (first block ${foundHash.slice(0, 12)}…) than saved (${network.genesisHash.slice(0, 12)}…)`,
+      );
+    }
+  }
 
   // Option A: the per-role seeds arrive pre-derived; the master seed was dropped at unlock.
   const keystore = createKeystore({kind: 'schnorr', secret: keys.unshielded}, network.id);
 
   const indexerHttpUrl = network.indexerUrl;
-  const indexerWsUrl = toWsUrl(indexerHttpUrl) + '/ws';
-  const relayURL = new URL(toWsUrl(network.nodeUrl));
+  const indexerWsUrl = networkIndexerWsUrl(network);
+  const relayURL = new URL(
+    network.submissionTransport === 'http' ? network.nodeUrl : toWsUrl(network.nodeUrl),
+  );
   const prover = resolveProverConfig(network);
 
   // Transaction history follows the same cache lifecycle as the sub-wallet
   // states below: restore from the store so history survives restarts, sync
   // only fills in what happened since.
-  const loadedHistory = await loadHistoryStorage(store, name, network.id, onProgress);
+  const loadedHistory = await loadHistoryStorage(store, name, cacheKey, onProgress);
   const txHistoryStorage = options?.onSubmissionVerdict
     ? notifyOnSubmissionVerdicts(loadedHistory, options.onSubmissionVerdict)
     : loadedHistory;
@@ -549,14 +570,16 @@ export async function startWalletSync(
   // stream. Measured on preview: dust rewound to the reference (64,771) alongside
   // shielded at tip (64,982) reached fully synced in 1.0s with identical balances.
   const cached = {
-    shielded: await loadCachedState(store, name, network.id, 'shielded'),
-    unshielded: await loadCachedState(store, name, network.id, 'unshielded'),
-    dust: await loadCachedState(store, name, network.id, 'dust'),
+    shielded: await loadCachedState(store, name, cacheKey, 'shielded'),
+    unshielded: await loadCachedState(store, name, cacheKey, 'unshielded'),
+    dust: dustEnabled ? await loadCachedState(store, name, cacheKey, 'dust') : 'no-dust',
   };
   // The reference wallet is what pre-seeding copies from, so it never pre-seeds
   // itself: buildEmptyRefCache syncs it from here while its own build is the
   // in-flight reference, and looking one up would await that build forever.
-  const missingParts: SeedablePart[] = name === EMPTY_REF_WALLET ? [] : partsToSeed(cached);
+  // Isolated custom profiles (storageKey set) do not share built-in preseed caches.
+  const missingParts: SeedablePart[] =
+    name === EMPTY_REF_WALLET || network.storageKey ? [] : partsToSeed(cached);
 
   if (missingParts.length > 0) {
     onProgress?.('Pre-seed: looking for a reference...');
@@ -622,7 +645,7 @@ export async function startWalletSync(
   const Shielded = shieldedWalletClass(walletCfg, options?.coinSelection);
   let shieldedWallet: ShieldedWallet | undefined;
   let restoredFromCache = false;
-  const savedShielded = await loadCachedState(store, name, network.id, 'shielded');
+  const savedShielded = await loadCachedState(store, name, cacheKey, 'shielded');
   if (savedShielded) {
     try {
       onProgress?.('Restoring shielded state from cache...');
@@ -630,7 +653,7 @@ export async function startWalletSync(
       restoredFromCache = true;
     } catch {
       onProgress?.('Shielded cache corrupted, syncing from genesis...');
-      await evictCachedState(store, name, network.id, 'shielded');
+      await evictCachedState(store, name, cacheKey, 'shielded');
     }
   }
   shieldedWallet ??= await Shielded.startWithSeed(keys.shielded);
@@ -639,14 +662,14 @@ export async function startWalletSync(
   onProgress?.('Starting unshielded wallet...');
   const Unshielded = UnshieldedWallet(walletCfg);
   let unshieldedWallet: UnshieldedWallet | undefined;
-  const savedUnshielded = await loadCachedState(store, name, network.id, 'unshielded');
+  const savedUnshielded = await loadCachedState(store, name, cacheKey, 'unshielded');
   if (savedUnshielded) {
     try {
       onProgress?.('Restoring unshielded state from cache...');
       unshieldedWallet = Unshielded.restore(savedUnshielded);
     } catch {
       onProgress?.('Unshielded cache corrupted, syncing from genesis...');
-      await evictCachedState(store, name, network.id, 'unshielded');
+      await evictCachedState(store, name, cacheKey, 'unshielded');
     }
   }
   if (!unshieldedWallet) {
@@ -655,28 +678,32 @@ export async function startWalletSync(
 
   // --- Dust wallet: try restore from cache ---
   onProgress?.('Starting dust wallet...');
-  // The SDK's dust wallet, but with moth's fee-balancing loop, which pays from the
-  // largest coin first and reports each pass to the fee log
-  // (sync/dust-transacting.ts, sync/dust-coin-selection.ts).
   // Where the running projections pass has got to; null until one reports.
   const dustPosition = new Rx.BehaviorSubject<DustPassPosition | null>(null);
-  const Dust = TerminatingDustWallet(walletCfg, {
-    onPass: options?.onDustFeePass,
-    onProjectionsPosition: (position) => dustPosition.next(position),
-  });
-  let dustWallet: MothDustWallet | undefined;
-  const savedDust = await loadCachedState(store, name, network.id, 'dust');
-  if (savedDust) {
-    try {
-      onProgress?.('Restoring dust state from cache...');
-      dustWallet = Dust.restore(savedDust);
-    } catch {
-      onProgress?.('Dust cache corrupted, syncing from genesis...');
-      await evictCachedState(store, name, network.id, 'dust');
+  let dustWallet: MothDustWallet | ReturnType<typeof createNoDustWallet> | undefined;
+  if (!dustEnabled) {
+    dustWallet = createNoDustWallet(walletCfg, keys.dust);
+  } else {
+    // The SDK's dust wallet, but with moth's fee-balancing loop, which pays from the
+    // largest coin first and reports each pass to the fee log
+    // (sync/dust-transacting.ts, sync/dust-coin-selection.ts).
+    const Dust = TerminatingDustWallet(walletCfg, {
+      onPass: options?.onDustFeePass,
+      onProjectionsPosition: (position) => dustPosition.next(position),
+    });
+    const savedDust = await loadCachedState(store, name, cacheKey, 'dust');
+    if (savedDust) {
+      try {
+        onProgress?.('Restoring dust state from cache...');
+        dustWallet = Dust.restore(savedDust);
+      } catch {
+        onProgress?.('Dust cache corrupted, syncing from genesis...');
+        await evictCachedState(store, name, cacheKey, 'dust');
+      }
     }
+    // DUST generation parameters default to the ledger's initial ones.
+    dustWallet ??= await Dust.startWithSeed(keys.dust);
   }
-  // DUST generation parameters default to the ledger's initial ones.
-  dustWallet ??= await Dust.startWithSeed(keys.dust);
 
   if (restoredFromCache) {
     onProgress?.('Sync state restored from cache — catching up...');
@@ -684,23 +711,25 @@ export async function startWalletSync(
 
   // --- WalletFacade ---
   onProgress?.('Initializing wallet facade...');
-  const savedLifecycle = await loadCachedState(store, name, network.id, 'pending');
+  const savedLifecycle = await loadCachedState(store, name, cacheKey, 'pending');
   const facade = await WalletFacade.init({
     configuration: walletCfg,
     // The SDK defaults to a proof server. Supply the service explicitly so WASM
     // mode, and the browser's in-worker prover, route by protocol version too.
     provingService: (cfg) => createWalletProvingService(prover, cfg.forks),
-    // Resolve submissions at 'Submitted' instead of the default 'Finalized' so a
-    // send doesn't block its message round-trip on finalization — see
-    // makeSubmittedOnlySubmissionService.
-    submissionService: (cfg) => makeSubmittedOnlySubmissionService(cfg.relayURL),
+    // HTTP relay profiles submit over HTTP with MIP-0042 outcome semantics;
+    // Substrate WS profiles resolve at 'Submitted' so sends don't block on finalization.
+    submissionService: (cfg) =>
+      network.submissionTransport === 'http'
+        ? makeHttpSubmissionService(network.nodeUrl)
+        : makeSubmittedOnlySubmissionService(cfg.relayURL),
     // Seeded with the records the last session saved, so the coins its
     // transactions booked are released if they failed while it was down.
     transactionLifecycleService: (cfg, {clock}) =>
       makeTransactionLifecycleService(savedLifecycle, lifecycleTransactionTraits(cfg.forks.v9), cfg, clock),
     shielded: () => shieldedWallet!,
     unshielded: () => unshieldedWallet!,
-    dust: () => dustWallet!,
+    dust: () => dustWallet as MothDustWallet,
   });
 
   await facade.start(keys);
@@ -789,12 +818,12 @@ export async function startWalletSync(
         const cacheNow = Date.now();
         if (cacheNow - lastCacheSaveTime > 60_000) {
           lastCacheSaveTime = cacheNow;
-          saveCache(store, facade, txHistoryStorage, name, network.id).catch(() => {});
+          saveCache(store, facade, txHistoryStorage, name, cacheKey).catch(() => {});
         }
 
         if (balances.synced && !hasSavedCache) {
           hasSavedCache = true;
-          saveCache(store, facade, txHistoryStorage, name, network.id).catch(() => {});
+          saveCache(store, facade, txHistoryStorage, name, cacheKey).catch(() => {});
         }
       },
       error: (err: any) => {
@@ -823,7 +852,7 @@ export async function startWalletSync(
   const stop = async () => {
     subscription.unsubscribe();
     dustPosition.complete();
-    await saveCache(store, facade, txHistoryStorage, name, network.id).catch(() => {});
+    await saveCache(store, facade, txHistoryStorage, name, cacheKey).catch(() => {});
     await facade.stop().catch(() => {});
   };
 

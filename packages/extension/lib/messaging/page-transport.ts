@@ -19,6 +19,8 @@ export interface PageRequestEnvelope {
   method: string;
   /** bigint-JSON encoded argument array */
   paramsJson: string;
+  /** Handle id issued by `connect()`, binding ConnectedAPI calls to one connection. */
+  connectionId?: string;
 }
 
 export interface PageResponseEnvelope {
@@ -31,6 +33,23 @@ export interface PageResponseEnvelope {
   error?: SerializedConnectorError;
 }
 
+export interface PageEventEnvelope {
+  __moth: true;
+  dir: 'cs->page';
+  event: 'networkChange';
+}
+
+export function isPageEvent(data: unknown): data is PageEventEnvelope {
+  const d = data as PageEventEnvelope | null;
+  return (
+    !!d &&
+    typeof d === 'object' &&
+    d.__moth === true &&
+    d.dir === 'cs->page' &&
+    d.event === 'networkChange'
+  );
+}
+
 export function isPageRequest(data: unknown): data is PageRequestEnvelope {
   const d = data as PageRequestEnvelope | null;
   return (
@@ -40,7 +59,8 @@ export function isPageRequest(data: unknown): data is PageRequestEnvelope {
     d.dir === 'page->cs' &&
     typeof d.id === 'string' &&
     typeof d.method === 'string' &&
-    typeof d.paramsJson === 'string'
+    typeof d.paramsJson === 'string' &&
+    (d.connectionId === undefined || typeof d.connectionId === 'string')
   );
 }
 
@@ -57,7 +77,7 @@ export function isPageResponse(data: unknown): data is PageResponseEnvelope {
 }
 
 export interface PageClient {
-  request(method: string, paramsJson: string, timeoutMs?: number): Promise<string>;
+  request(method: string, paramsJson: string, timeoutMs?: number, connectionId?: string): Promise<string>;
 }
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60_000; // approvals + proving are slow
@@ -87,7 +107,7 @@ export function createPageClient(
   });
 
   return {
-    request(method, paramsJson, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    request(method, paramsJson, timeoutMs = DEFAULT_TIMEOUT_MS, connectionId) {
       const id = randomId();
       return new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -104,7 +124,14 @@ export function createPageClient(
             reject(err);
           },
         });
-        const envelope: PageRequestEnvelope = { __moth: true, dir: 'page->cs', id, method, paramsJson };
+        const envelope: PageRequestEnvelope = {
+          __moth: true,
+          dir: 'page->cs',
+          id,
+          method,
+          paramsJson,
+          ...(connectionId !== undefined ? { connectionId } : {}),
+        };
         // Keep detail string-only: Firefox blocks cross-world access to
         // non-string CustomEvent details, while JSON works in both browsers.
         target.dispatchEvent(new CustomEvent(PAGE_REQUEST_EVENT, { detail: JSON.stringify(envelope) }));

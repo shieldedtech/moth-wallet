@@ -331,13 +331,16 @@ export async function estimateTransferFee(
 }
 
 /**
- * Submit a previously built transfer with retries.
+ * Submit a previously built transfer. Pass `{ retry: false }` for HTTP relay
+ * profiles so submissions whose inclusion is uncertain are never retried
+ * automatically (MIP-0042).
  */
 export async function submitFinalizedTransaction(
   facade: WalletFacade,
-  finalized: FinalizedTransaction
+  finalized: FinalizedTransaction,
+  options?: {retry?: boolean},
 ): Promise<string> {
-  return submitWithRetry(facade, finalized);
+  return submitWithRetry(facade, finalized, options?.retry === false ? 1 : 3);
 }
 
 /**

@@ -230,8 +230,8 @@ export class WalletManager {
     return Array.from(seed).map((b: number) => b.toString(16).padStart(2, '0')).join('');
   }
 
-  private deriveAddressesFromSeed(seedHex: string): WalletAddresses {
-    return deriveAllAddressesFromSeed(seedHex);
+  private deriveAddressesFromSeed(seedHex: string, extraNetwork?: string): WalletAddresses {
+    return deriveAllAddressesFromSeed(seedHex, extraNetwork ? [extraNetwork] : []);
   }
 
   /** Public night receive address, preferring the wallet's own network. */
@@ -482,9 +482,9 @@ export class WalletManager {
     const backupKind: BackupKind = decrypted.startsWith('seed:') ? 'seed' : 'mnemonic';
     let seedHex = await this.seedHexOf(decrypted);
 
-    const addresses = this.deriveAddressesFromSeed(seedHex);
     const meta = await this.loadMeta(name);
     const network = meta?.network ?? (await this.loadConfig()).defaultNetwork;
+    const addresses = this.deriveAddressesFromSeed(seedHex, network);
     const address = this.primaryAddress(addresses, network);
     // Backfill the public address for wallets created before it was stored (or
     // re-derive it after a network change), so the account list can show it

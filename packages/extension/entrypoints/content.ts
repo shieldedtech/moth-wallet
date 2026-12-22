@@ -9,6 +9,7 @@ import { CONNECTOR_PORT, sendMessage } from '../lib/messaging/protocol';
 import {
   PAGE_REQUEST_EVENT,
   isPageRequest,
+  type PageEventEnvelope,
   type PageRequestEnvelope,
   type PageResponseEnvelope,
 } from '../lib/messaging/page-transport';
@@ -17,13 +18,24 @@ export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_start',
   async main() {
+    const forwardNetworkChange = () => {
+      const event: PageEventEnvelope = { __moth: true, dir: 'cs->page', event: 'networkChange' };
+      window.postMessage(event, '*');
+    };
+
     // One port per document, opened before its first request: the background drops
-    // this page's pending prompts when the port closes with the page.
+    // this page's pending prompts when the port closes with the page, and pushes
+    // MIP-0042 networkChange notifications directly over it.
     let presence: Browser.runtime.Port | null = null;
     const announcePresence = () => {
       if (presence) return;
       try {
         presence = browser.runtime.connect({ name: CONNECTOR_PORT });
+        presence.onMessage.addListener((msg: unknown) => {
+          if ((msg as { __mothEvent?: string } | null)?.__mothEvent === 'networkChange') {
+            forwardNetworkChange();
+          }
+        });
         // A restarted service worker drops the port; the next request reopens it.
         presence.onDisconnect.addListener(() => {
           presence = null;
@@ -33,11 +45,22 @@ export default defineContentScript({
       }
     };
 
-    const relay = ({ id, method, paramsJson }: PageRequestEnvelope) => {
+    // Fallback when the background sends a targeted tabs.sendMessage after an SW restart.
+    browser.runtime.onMessage.addListener((msg: unknown) => {
+      if ((msg as { __mothEvent?: string } | null)?.__mothEvent === 'networkChange') {
+        forwardNetworkChange();
+      }
+    });
+
+    const relay = ({ id, method, paramsJson, connectionId }: PageRequestEnvelope) => {
       announcePresence();
       // Do not await here. sendMessage() must start during the synchronous DOM
       // event so Chrome carries the dApp click's user activation to background.
-      void sendMessage('connectorRequest', { method, paramsJson })
+      void sendMessage('connectorRequest', {
+        method,
+        paramsJson,
+        ...(connectionId !== undefined ? { connectionId } : {}),
+      })
         .catch((err): { ok: false; error: { code: 'InternalError'; reason: string } } => ({
           ok: false,
           error: { code: 'InternalError', reason: String(err instanceof Error ? err.message : err) },

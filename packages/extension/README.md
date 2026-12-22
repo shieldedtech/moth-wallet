@@ -94,7 +94,7 @@ the release tag manually.
   such as token transfers. Complex transactions, such as contract calls, require
   a proof server (default `http://localhost:6300`). WASM parameters and built-in
   keys are fetched on demand from the Midnight SDK's key source.
-- The dApp connector implements the [Midnight dApp connector API](https://docs.midnight.network/api-reference/dapp-connector) as `window.midnight.moth`, including a functional `getProvingProvider` backed by the wallet's selected proving method.
+- The dApp connector implements the [Midnight dApp connector API](https://docs.midnight.network/api-reference/dapp-connector) as `window.midnight.moth`, including a functional `getProvingProvider` backed by the wallet's selected proving method and [MIP-0042](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/main/mips/mip-0042-wallet-network-management.md) wallet network management (`networkManagementVersion: 1`, `addNetwork`, `connect(networkId?, options?)`, `onNetworkChange`, profile-scoped permissions, DUST-free profiles, and HTTP submission relays).
 - A connector request the wallet cannot fund (balancing, `makeTransfer` or
   `makeIntent` short of a token, or of DUST for the fee) rejects with
   `InsufficientFunds`, its reason naming the token and the shortfall. `signData`

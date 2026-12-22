@@ -61,4 +61,7 @@ export const network = {
   network_protocolUnavailable: 'Known once this account is syncing. The version is what the wallet reports, not a setting.',
   network_protocolHelp:
     'The wallet reads the protocol version from the chain as it syncs, and it decides which ledger transactions are built for: ledger-v8 below the v9 fork, ledger-v9 from it. Around a fork the three wallets cross one by one; until they all have, nothing that spans both sides can be built.',
+  network_customTitle: 'Added networks',
+  network_customRemove: 'Remove',
+  network_customNoDust: 'No DUST',
 } as const;
