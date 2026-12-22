@@ -88,7 +88,7 @@ export interface ProtocolStatusDTO {
   /** The version the facade builds transactions for: the lowest of the three wallets'. */
   version: number;
   /** The ledger that version puts the wallet on. */
-  ledger: 'v8' | 'v9';
+  ledger: 'v8' | 'v9' | 'v10';
   phase:
     | { kind: 'settled' }
     | { kind: 'crossing'; from: number; to: number; behind: Array<'shielded' | 'unshielded' | 'dust'> };

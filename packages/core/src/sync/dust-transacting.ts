@@ -14,11 +14,11 @@
 // deficit from coins not yet chosen, so every pass either converges or adds a
 // coin from a finite pool. Termination is a counting argument, not a timeout.
 //
-// wallet-sdk 2.0.0-rc.1 fixed that loop upstream in both dust variants. The
+// wallet-sdk 2.0.0-rc.1 fixed that loop upstream in every dust variant. The
 // replacement stays because it is where each pass is reported (`onPass`, read
-// by the fee log); each variant — V1 (ledger-v8, below the fork) and V2
-// (ledger-v9, from it) — gets it through its builder's documented
-// `withTransacting` seam in `TerminatingDustWallet`. The coupling is to each
+// by the fee log); each variant — V1 (ledger-v8, below `forks.v9`), V2
+// (ledger-v9, from it) and V3 (ledger-v10, from `forks.v10`) — gets it through
+// its builder's documented `withTransacting` seam in `TerminatingDustWallet`. The coupling is to each
 // variant's exported implementation class and three of its public methods;
 // dust-transacting.test.ts pins those so a version bump fails loudly rather
 // than silently reverting to the SDK loop.
@@ -26,6 +26,7 @@
 import {Effect, Either, Layer, Stream} from 'effect';
 import type * as ledger from '@midnightntwrk/ledger-v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import {
   Transacting,
   WalletError,
@@ -36,14 +37,15 @@ import {
   type SyncService as V1SyncService,
 } from '@midnightntwrk/wallet-sdk/dust/v1';
 import * as V2 from '@midnightntwrk/wallet-sdk/dust/v2';
+import * as V3 from '@midnightntwrk/wallet-sdk/dust/v3';
 import {
   CustomForkingDustWallet,
   dustVariantConfigurations,
+  dustWalletProbes,
   type DustWallet,
   type ForkingDustWallet,
   type ForkingDustWalletClass,
 } from '@midnightntwrk/wallet-sdk/dust';
-import {makeIndexerChainVersionProbe} from '@midnightntwrk/wallet-sdk/capabilities';
 import {DustNullifierTransactions} from '@midnightntwrk/wallet-sdk/indexer-client';
 import {
   getBalanceRecipe,
@@ -213,7 +215,7 @@ export function distributeFeeAcrossInputs<C extends FeeCoin>(inputs: ReadonlyArr
   });
 }
 
-/** A transaction as far as its dust imbalance goes; either ledger's satisfies it. */
+/** A transaction as far as its dust imbalance goes; every ledger's satisfies it. */
 interface Imbalanced {
   imbalances(segment: number, fee: bigint): Map<{readonly tag: string}, bigint>;
 }
@@ -233,7 +235,7 @@ interface VariantErrors<TInsufficient, TOther> {
 }
 
 /**
- * The body of both variants' `computeBalancingRecipe` override: `balanceDustFee`
+ * The body of every variant's `computeBalancingRecipe` override: `balanceDustFee`
  * over the variant's own fee arithmetic, mapped onto the variant's error types.
  */
 function terminatingRecipe<C extends FeeCoin, TTx extends Imbalanced, TInsufficient, TOther>(args: {
@@ -349,6 +351,47 @@ export class TerminatingDustTransactingV2 extends V2.Transacting.TransactingCapa
   }
 }
 
+type V3Configuration = V3.Transacting.DefaultTransactingConfiguration;
+type V3Context = V3.Transacting.DefaultTransactingContext;
+
+/** The same replacement for the V3 (ledger-v10) variant, over its own ledger's fee arithmetic. */
+export class TerminatingDustTransactingV3 extends V3.Transacting.TransactingCapabilityImplementation<ledgerV10.FinalizedTransaction> {
+  readonly #onPass: ((pass: DustFeePass) => void) | undefined;
+
+  constructor(config: V3Configuration, getContext: () => V3Context, onPass?: (pass: DustFeePass) => void) {
+    super(
+      config.networkId,
+      config.costParameters,
+      () => getContext().coinSelection,
+      () => getContext().coinsAndBalancesCapability,
+      () => getContext().keysCapability,
+    );
+    this.#onPass = onPass;
+  }
+
+  override computeBalancingRecipe(
+    secretKey: ledgerV10.DustSecretKey,
+    state: V3.CoreWallet,
+    transactions: ReadonlyArray<ledgerV10.FinalizedTransaction | ledgerV10.UnprovenTransaction>,
+    ttl: Date,
+    currentTime: Date,
+    ledgerParams: ledgerV10.LedgerParameters,
+  ): Either.Either<
+    {fee: bigint; recipeInputs: ReadonlyArray<V3.CoinsAndBalances.CoinWithValue<V3.Dust>>},
+    V3.WalletError.InsufficientFundsError | V3.WalletError.OtherWalletError
+  > {
+    return terminatingRecipe({
+      transactions,
+      calculateFee: (transaction) => this.calculateFee(transaction, ledgerParams),
+      coins: () => this.getCoins().getAvailableCoinsWithGeneratedDust(state, currentTime),
+      coinSelection: this.getCoinSelection(),
+      feeFor: (chosen) => this.dryRunFee(chosen, transactions, secretKey, state, ttl, currentTime, ledgerParams),
+      onPass: this.#onPass,
+      errors: V3.WalletError,
+    });
+  }
+}
+
 /**
  * Factory in the shape `V1Builder.withTransacting` expects — the same shape as
  * the SDK's own `makeDefaultTransactingCapability`.
@@ -364,10 +407,44 @@ export const terminatingDustTransactingV2 =
   (config: V2Configuration, getContext: () => V2Context): TerminatingDustTransactingV2 =>
     new TerminatingDustTransactingV2(config, getContext, options.onPass);
 
+/** Factory in the shape `V3Builder.withTransacting` expects. */
+export const terminatingDustTransactingV3 =
+  (options: {onPass?: (pass: DustFeePass) => void} = {}) =>
+  (config: V3Configuration, getContext: () => V3Context): TerminatingDustTransactingV3 =>
+    new TerminatingDustTransactingV3(config, getContext, options.onPass);
+
 type ProjectionsSyncConfiguration = Parameters<typeof V2.SyncService.makeEventLessSyncService>[0];
+type V3ProjectionsSyncConfiguration = Parameters<typeof V3.SyncService.makeEventLessSyncService>[0];
 
 /** The SDK's own default for `anonymityLevel`, which `doEventlessSync` takes as an argument. */
 const DEFAULT_ANONYMITY_LEVEL = 7;
+
+/**
+ * The block a projections snapshot is resolved through: the one its pass reached, or none for a snapshot
+ * another sync wrote.
+ */
+const resolvedThrough = (state: {readonly syncKind?: string; readonly progress: {readonly highestIndex: bigint}}): number =>
+  state.syncKind === 'projections' ? Number(state.progress.highestIndex) : 0;
+
+/**
+ * A pass's nullifier lookup, reporting how far the pass has got and failing with the variant's own sync error.
+ * Ledger-free, so the V2 and V3 projections services share it.
+ */
+const nullifierLookup =
+  <E>(resolved: number, onPosition: ((position: DustPassPosition) => void) | undefined, syncError: (cause: unknown) => E) =>
+  (nullifiers: ReadonlyArray<bigint>, fromBlock: number, toBlock: number | null, prefixLength: number) => {
+    const wanted = new Set(nullifiers.map(nullifierLeHex));
+    if (toBlock !== null) onPosition?.({resolvedThrough: Math.max(resolved, fromBlock), tip: toBlock});
+    return DustNullifierTransactions.run({
+      nullifierLeBytesPrefixes: [...new Set([...wanted].map((hex) => hex.substring(0, prefixLength)))],
+      fromBlock,
+      toBlock,
+    }).pipe(
+      Stream.map(({dustNullifierTransactions}) => dustNullifierTransactions),
+      Stream.filter(({nullifierLeBytes}) => wanted.has(nullifierLeBytes)),
+      Stream.mapError(syncError),
+    );
+  };
 
 /**
  * The SDK's projections sync service, with each pass's nullifier lookups
@@ -387,21 +464,12 @@ export const makeProjectionsSyncService = (
   return {
     ...V2.SyncService.makeEventLessSyncService(configuration),
     updates: (state, secretKey) => {
-      // A snapshot the projections sync wrote is resolved through the block it reached.
-      const resolved = state.syncKind === 'projections' ? Number(state.progress.highestIndex) : 0;
-      const lookup = (nullifiers: ReadonlyArray<bigint>, fromBlock: number, toBlock: number | null, prefixLength: number) => {
-        const wanted = new Set(nullifiers.map(nullifierLeHex));
-        if (toBlock !== null) onPosition?.({resolvedThrough: Math.max(resolved, fromBlock), tip: toBlock});
-        return DustNullifierTransactions.run({
-          nullifierLeBytesPrefixes: [...new Set([...wanted].map((hex) => hex.substring(0, prefixLength)))],
-          fromBlock,
-          toBlock,
-        }).pipe(
-          Stream.map(({dustNullifierTransactions}) => dustNullifierTransactions),
-          Stream.filter(({nullifierLeBytes}) => wanted.has(nullifierLeBytes)),
-          Stream.mapError((cause) => new V2.WalletError.SyncWalletError({message: 'DUST nullifier lookup failed', cause})),
-        );
-      };
+      const resolved = resolvedThrough(state);
+      const lookup = nullifierLookup(
+        resolved,
+        onPosition,
+        (cause) => new V2.WalletError.SyncWalletError({message: 'DUST nullifier lookup failed', cause}),
+      );
       const blockData: typeof indexer.blockData = (height) =>
         indexer.blockData(height).pipe(
           Effect.tap((block) =>
@@ -421,18 +489,55 @@ export const makeProjectionsSyncService = (
   };
 };
 
-/** The DUST wallet moth runs: event replay below `forks.v9`, projections from it. */
-export type MothDustWallet = ForkingDustWallet<V1SyncService.WalletSyncUpdate, V2.SyncService.DustProjectionsUpdate>;
+/** `makeProjectionsSyncService` for the V3 (ledger-v10) variant. */
+export const makeProjectionsSyncServiceV3 = (
+  configuration: V3ProjectionsSyncConfiguration,
+  onPosition?: (position: DustPassPosition) => void,
+): ReturnType<typeof V3.SyncService.makeEventLessSyncService> => {
+  const indexer = V3.SyncService.makeIndexerSyncService(configuration);
+  return {
+    ...V3.SyncService.makeEventLessSyncService(configuration),
+    updates: (state, secretKey) => {
+      const resolved = resolvedThrough(state);
+      const lookup = nullifierLookup(
+        resolved,
+        onPosition,
+        (cause) => new V3.WalletError.SyncWalletError({message: 'DUST nullifier lookup failed', cause}),
+      );
+      const blockData: typeof indexer.blockData = (height) =>
+        indexer.blockData(height).pipe(
+          Effect.tap((block) =>
+            Effect.sync(() => {
+              if (height === undefined) onPosition?.({resolvedThrough: resolved, tip: block.height});
+            }),
+          ),
+        );
+      return V3.SyncService.doEventlessSync(
+        state,
+        secretKey,
+        configuration.anonymityLevel ?? DEFAULT_ANONYMITY_LEVEL,
+        {...indexer, blockData, subscribeDustNullifierTransactions: resumingFromLastSpend(lookup, resolved)},
+        configuration.ledgerParametersCodecs,
+      ).pipe(Stream.provideSomeLayer(Layer.merge(indexer.connectionLayer(), indexer.queryClient())));
+    },
+  };
+};
 
-type MothDustWalletClass = ForkingDustWalletClass<
-  V1SyncService.WalletSyncUpdate,
-  V2.SyncService.DustProjectionsUpdate,
-  Parameters<typeof DustWallet>[0]
->;
+/** The sync updates of the DUST wallet moth runs: event replay below `forks.v9`, projections from it. */
+type MothDustSyncUpdates = Readonly<{
+  v1: V1SyncService.WalletSyncUpdate;
+  v2: V2.SyncService.DustProjectionsUpdate;
+  v3: V3.SyncService.DustProjectionsUpdate;
+}>;
+
+/** The DUST wallet moth runs. */
+export type MothDustWallet = ForkingDustWallet<MothDustSyncUpdates>;
+
+type MothDustWalletClass = ForkingDustWalletClass<MothDustSyncUpdates, Parameters<typeof DustWallet>[0]>;
 
 /**
- * The SDK's `DustWallet(configuration)` with both variants' fee balancing fixed:
- * the same two builders, per-variant configuration, migration and chain probe,
+ * The SDK's `DustWallet(configuration)` with every variant's fee balancing fixed:
+ * the same three builders, per-variant configuration, migrations and probes,
  * plus largest-first coin selection and the terminating loop on each, which
  * reports every fee-balancing pass to `options.onPass`.
  * `DustWallet` takes no builder options, so this rebuilds it through the SDK's
@@ -447,39 +552,44 @@ export function TerminatingDustWallet(
   configuration: Parameters<typeof DustWallet>[0],
   options: {onPass?: (pass: DustFeePass) => void; onProjectionsPosition?: (position: DustPassPosition) => void} = {},
 ): MothDustWalletClass {
-  const {v1, v2, migration} = dustVariantConfigurations(configuration);
-  const withProbes = {
-    ...configuration,
-    chainVersionProbe: configuration.chainVersionProbe ?? makeIndexerChainVersionProbe(configuration),
-    ...(configuration.skipLedgerV8DustHistory === true
-      ? {
-          dustTimelineStartProbe: () =>
-            Effect.runPromise(V2.SyncService.findDustTimelineStart(configuration, configuration.forks.v9)),
-        }
-      : {}),
-  };
+  const {v1, v2, v3, migration} = dustVariantConfigurations(configuration);
   return CustomForkingDustWallet(
-    withProbes,
+    {...configuration, ...dustWalletProbes(configuration, V2.SyncService.findDustTimelineStart)},
     {
-      builder: new V1Builder()
-        .withDefaults()
-        .withCoinSelection(() => largestDustCoinFirst)
-        .withTransacting(terminatingDustTransacting(options)),
-      configuration: v1,
-    },
-    {
-      builder: new V2.V2Builder()
-        .withDefaults()
-        .withSync(
-          (variant: ProjectionsSyncConfiguration) => makeProjectionsSyncService(variant, options.onProjectionsPosition),
-          V2.SyncService.makeEventLessSyncCapability,
-        )
-        // `withSync` drops the key derivation a seed start needs, so restate it.
-        .withStartAuxDefaults()
-        .withMigration(migration)
-        .withCoinSelection(() => largestDustCoinFirst)
-        .withTransacting(terminatingDustTransactingV2(options)),
-      configuration: v2,
+      v1: {
+        builder: new V1Builder()
+          .withDefaults()
+          .withCoinSelection(() => largestDustCoinFirst)
+          .withTransacting(terminatingDustTransacting(options)),
+        configuration: v1,
+      },
+      v2: {
+        builder: new V2.V2Builder()
+          .withDefaults()
+          .withSync(
+            (variant: ProjectionsSyncConfiguration) => makeProjectionsSyncService(variant, options.onProjectionsPosition),
+            V2.SyncService.makeEventLessSyncCapability,
+          )
+          // `withSync` drops the key derivation a seed start needs, so restate it.
+          .withStartAuxDefaults()
+          .withMigration(migration)
+          .withCoinSelection(() => largestDustCoinFirst)
+          .withTransacting(terminatingDustTransactingV2(options)),
+        configuration: v2,
+      },
+      v3: {
+        builder: new V3.V3Builder()
+          .withDefaults()
+          .withSync(
+            (variant: V3ProjectionsSyncConfiguration) => makeProjectionsSyncServiceV3(variant, options.onProjectionsPosition),
+            V3.SyncService.makeEventLessSyncCapability,
+          )
+          .withStartAuxDefaults()
+          .withMigration(() => V3.Migration.makeCrossLedgerMigration())
+          .withCoinSelection(() => largestDustCoinFirst)
+          .withTransacting(terminatingDustTransactingV3(options)),
+        configuration: v3,
+      },
     },
   );
 }

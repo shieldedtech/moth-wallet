@@ -1,17 +1,18 @@
-// The contracts this package ships, each compiled for both ledger eras, and which build an
+// The contracts this package ships, each compiled for every ledger era, and which build an
 // operation takes.
 //
-// midnight-js 5 deploys a compactc 0.31 build (ledger 8) only before the v9 fork and a compactc
-// 0.36.0 build (ledger 9) only from it, and it attaches to a deployed contract only through the
-// build whose verifier keys that contract holds. So a deploy takes the build for the network's
-// era, and a call takes the build whose keys match the contract's on chain. Each ledger-8 module
-// imports compact-runtime 0.16 as `compact-runtime-ledger8`, because a package can depend on only
-// one version of the runtime under its own name.
+// midnight-js deploys a build only in its own era: compactc 0.31 (ledger 8) below the v9 fork,
+// compactc 0.38's ledger-9 build from it, and its ledger-10 build from the v10 fork. It attaches
+// to a deployed contract only through the build whose verifier keys that contract holds. So a
+// deploy takes the build for the network's era, and a call takes the build whose keys match the
+// contract's on chain. Each ledger-8 module imports compact-runtime 0.16 as
+// `compact-runtime-ledger8`, because a package can depend on only one version of the runtime
+// under its own name; the later builds import compact-runtime-v1 and -v2, which are distinct names.
 
 import {readdir, readFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import type {VerifierKey} from '@midnight-ntwrk/midnight-js/types';
+import type {VerifierKey} from '@midnightntwrk/midnight-js/types';
 import {WalletError} from '../types/errors.js';
 import type {NetworkConfig} from '../types/network.js';
 import {loadMidnightJs, publicDataProviderFor, type ContractEra, type MidnightJs} from './midnight-js.js';
@@ -29,11 +30,11 @@ export interface BundledContractBuild {
   readonly artifactPath: string;
 }
 
-const ERAS: readonly ContractEra[] = ['v8', 'v9'];
+const ERAS: readonly ContractEra[] = ['v8', 'v9', 'v10'];
 
-/** The build of `name` for `era`. */
+/** The build of `name` for `era`, under `contracts/<name>/ledger<N>/managed`. */
 export function bundledContractBuild(name: BundledContractName, era: ContractEra): BundledContractBuild {
-  const artifactPath = join(BUNDLED_CONTRACT_PROJECT_DIR, 'contracts', name, era === 'v8' ? 'ledger8' : 'ledger9', 'managed');
+  const artifactPath = join(BUNDLED_CONTRACT_PROJECT_DIR, 'contracts', name, `ledger${era.slice(1)}`, 'managed');
   return {name, era, artifactPath};
 }
 
@@ -46,7 +47,7 @@ export async function bundledContractForDeploy(
   network: Pick<NetworkConfig, 'indexerUrl'>,
 ): Promise<BundledContractBuild> {
   const midnightJs = await loadMidnightJs(BUNDLED_CONTRACT_PROJECT_DIR);
-  const {latestNetworkLedgerVersion} = await import('@midnight-ntwrk/midnight-js');
+  const {latestNetworkLedgerVersion} = await import('@midnightntwrk/midnight-js');
   return bundledContractBuild(name, await latestNetworkLedgerVersion(publicDataProviderFor(midnightJs, network)));
 }
 
@@ -95,7 +96,7 @@ export async function bundledContractForState(
   }
   throw new WalletError(
     'INVALID_INPUT',
-    `The contract at ${contractAddress} holds the verifier keys of neither build of ${name} that moth ships, ` +
+    `The contract at ${contractAddress} holds the verifier keys of none of the builds of ${name} that moth ships, ` +
       `so moth cannot call it. ${refusals.join('; ')}`,
   );
 }

@@ -5,9 +5,9 @@
 # endpoint overrides. Image tags can be overridden per run with NODE_TAG,
 # INDEXER_TAG and PROOF_TAG.
 #
-# The defaults are a ledger-v9 stack, which the wallet SDK the extension ships
-# needs: against the earlier ledger-v8 stack (node 1.0.300, indexer 4.3.7) the
-# wallet stalls at 99% and never reports Synced.
+# The defaults are a ledger-v10 stack, matching the wallet SDK 3 line the
+# extension ships: node 3.0.0-beta.1 runs ledger-v10 from genesis, and proof
+# server 10.0.0-rc.1 proves only ledger-v10 transactions.
 #
 # Start it through stack.sh, which supplies the indexer's credentials:
 #
@@ -18,7 +18,7 @@ name: moth-e2e-chain
 
 services:
   proof-server:
-    image: 'midnightntwrk/proof-server:${PROOF_TAG:-9.0.0}'
+    image: 'midnightntwrk/proof-server:${PROOF_TAG:-10.0.0-rc.1}'
     cap_drop:
       - ALL
     security_opt:
@@ -32,7 +32,7 @@ services:
     # The chain test waits on its /ready endpoint instead.
 
   indexer:
-    image: 'midnightntwrk/indexer-standalone:${INDEXER_TAG:-4.4.101}'
+    image: 'midnightntwrk/midnight-indexer:${INDEXER_TAG:-4.5.0-rc.0}'
     cap_drop:
       - ALL
     security_opt:
@@ -40,7 +40,7 @@ services:
     ports:
       - '127.0.0.1:8088:8088'
     environment:
-      RUST_LOG: 'indexer=info,chain_indexer=info,indexer_api=info,wallet_indexer=info,indexer_common=info,info'
+      RUST_LOG: 'midnight_indexer=info,chain_indexer=info,indexer_api=info,wallet_indexer=info,indexer_common=info,info'
       APP__APPLICATION__NETWORK_ID: 'undeployed'
       # Plaintext WebSocket cannot be tightened here: this is container-to-container
       # traffic on the disposable compose network, and the node image serves no
@@ -57,7 +57,7 @@ services:
       APP__INFRA__SPO_NODE__BLOCKFROST_ID: 'e2e-test-dummy-id'
     healthcheck:
       # The image has neither curl nor wget; the indexer writes this file once running.
-      test: ['CMD-SHELL', 'cat /var/run/indexer-standalone/running']
+      test: ['CMD-SHELL', 'cat /var/run/midnight-indexer/running']
       interval: 5s
       timeout: 5s
       retries: 36
@@ -67,7 +67,7 @@ services:
         condition: service_healthy
 
   node:
-    image: 'midnightntwrk/midnight-node:${NODE_TAG:-2.1.101}'
+    image: 'midnightntwrk/midnight-node:${NODE_TAG:-3.0.0-beta.1}'
     cap_drop:
       - ALL
     cap_add:

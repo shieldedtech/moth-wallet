@@ -1,5 +1,5 @@
 import * as ledger from '@midnightntwrk/ledger-v8';
-import {httpClientProvingProvider, httpClientProofProvider} from '@midnight-ntwrk/midnight-js-http-client-proof-provider';
+import {httpClientProvingProvider, httpClientProofProvider} from '@midnightntwrk/midnight-js-http-client-proof-provider';
 import {
   createProofProviderFromProvingProviders,
   parseContractKeyLocation,
@@ -7,16 +7,18 @@ import {
   ZKConfigRegistry,
   type KeyMaterialProvider,
   type ProofProvider,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {
   provingProvider as zkirV2ProvingProvider,
   type KeyMaterialProvider as WasmKeyMaterialProvider,
 } from '@midnightntwrk/zkir-v2';
 import {ProtocolVersion} from '@midnightntwrk/wallet-sdk';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import {
   fromV8ProvingProvider,
   fromV9ProvingProvider,
+  fromV10ProvingProvider,
   makeDefaultVersionedProvingService,
   makeVersionedProvingServiceEffect,
   ProvingEpochMismatchError,
@@ -26,6 +28,7 @@ import {
   type ProvingServiceEffect,
   type V8UnprovenTransaction,
   type V9UnprovenTransaction,
+  type V10UnprovenTransaction,
   type VersionedProvingService,
   type VersionProvingServiceEffect,
 } from '@midnightntwrk/wallet-sdk/capabilities/proving';
@@ -74,17 +77,27 @@ export type {WasmKeyMaterialProvider};
 
 /**
  * The ZKIR version a circuit is written in, which picks the zkir package that proves it:
- * compactc 0.31 and the SDK's own circuits emit ZKIR v2, compactc 0.36 emits ZKIR v3.
+ * compactc 0.31 and the SDK's ledger-v8/v9 circuits emit ZKIR v2, a ledger-9 build of compactc
+ * 0.36 or 0.38 emits ZKIR v3, and ledger-v10's own circuits and compactc 0.38's ledger-10 builds
+ * are ZKIR v4.
  */
-export type ZkirVersion = 'v2' | 'v3';
+export type ZkirVersion = 'v2' | 'v3' | 'v4';
 
-// The serialization header zkir-v3 requires of a circuit's IR. zkir-v2 accepts only
+// The serialization headers zkir-v3 and zkir-v4 require of a circuit's IR. zkir-v2 accepts only
 // `ir-source[v2]` and `ir-source[v2-generic]`, so the header alone names the reader.
 const ZKIR_V3_HEADER = new TextEncoder().encode('midnight:ir-source[v3-generic]:');
+const ZKIR_V4_HEADER = new TextEncoder().encode('midnight:ir-source[v4-generic]:');
+
+// Ledger 10 tags its proof preimages, and the proof server reads them in a framing of their own;
+// ledger 8 and 9 share the untagged one.
+const LEDGER10_PREIMAGE_HEADER = new TextEncoder().encode('midnight:proof-preimage[v2]:');
+
+const beginsWith = (bytes: Uint8Array, header: Uint8Array): boolean =>
+  bytes.length >= header.length && header.every((byte, i) => bytes[i] === byte);
 
 /** The ZKIR version of a circuit's binary IR (`.bzkir`), read from its header. */
 export function zkirVersionOf(ir: Uint8Array): ZkirVersion {
-  return ir.length >= ZKIR_V3_HEADER.length && ZKIR_V3_HEADER.every((byte, i) => ir[i] === byte) ? 'v3' : 'v2';
+  return beginsWith(ir, ZKIR_V4_HEADER) ? 'v4' : beginsWith(ir, ZKIR_V3_HEADER) ? 'v3' : 'v2';
 }
 
 /**
@@ -94,13 +107,17 @@ export function zkirVersionOf(ir: Uint8Array): ZkirVersion {
  */
 export type WasmProvingProviderFactory = (keyMaterial: WasmKeyMaterialProvider, zkir: ZkirVersion) => ledger.ProvingProvider;
 
-// zkir-v3 instantiates its WASM on import, so a process that never proves a ZKIR v3
-// circuit never loads it.
+// zkir-v3 and zkir-v4 instantiate their WASM on import, so a process that never proves
+// a circuit of that version never loads it.
 let zkirV3: Promise<typeof import('@midnightntwrk/zkir-v3')> | undefined;
+let zkirV4: Promise<typeof import('@midnightntwrk/zkir-v4')> | undefined;
 
 const zkirProvingProvider: WasmProvingProviderFactory = (keyMaterial, zkir) => {
   if (zkir === 'v2') return zkirV2ProvingProvider(keyMaterial);
-  const provider = (zkirV3 ??= import('@midnightntwrk/zkir-v3')).then((module) => module.provingProvider(keyMaterial));
+  const provider =
+    zkir === 'v3'
+      ? (zkirV3 ??= import('@midnightntwrk/zkir-v3')).then((module) => module.provingProvider(keyMaterial))
+      : (zkirV4 ??= import('@midnightntwrk/zkir-v4')).then((module) => module.provingProvider(keyMaterial));
   return {
     check: async (preimage, keyLocation) => (await provider).check(preimage, keyLocation),
     prove: async (preimage, keyLocation, overwriteBindingInput) =>
@@ -115,16 +132,23 @@ export function setWasmProvingProviderFactory(factory: WasmProvingProviderFactor
   wasmProvingFactory = factory ?? zkirProvingProvider;
 }
 
-const sdkKeys: Partial<Record<'v8' | 'v9', WasmKeyMaterialProvider>> = {};
+type LedgerVersion = 'v8' | 'v9' | 'v10';
+
+const sdkKeys: Partial<Record<LedgerVersion, WasmKeyMaterialProvider>> = {};
+
+const makeSdkKeyMaterial: Record<LedgerVersion, () => WasmKeyMaterialProvider> = {
+  v8: () => WasmProver.makeV8KeyMaterialProvider(),
+  v9: () => WasmProver.makeV9KeyMaterialProvider(),
+  v10: () => WasmProver.makeV10KeyMaterialProvider(),
+};
 
 /**
- * The SDK's key material for one ledger version's own circuits: generation 9 for ledger-v8 and
- * 10 for ledger-v9. Their zswap circuits are the same bytes, but a node rejects a DUST spend
- * proved with the other version's keys.
+ * The SDK's key material for one ledger version's own circuits: generation 9 for ledger-v8,
+ * 10 for ledger-v9 and 11 for ledger-v10. A node rejects a DUST spend proved with another
+ * version's keys, even where the zswap circuits are the same bytes.
  */
-function sdkKeyMaterial(version: 'v8' | 'v9'): WasmKeyMaterialProvider {
-  return (sdkKeys[version] ??=
-    version === 'v8' ? WasmProver.makeV8KeyMaterialProvider() : WasmProver.makeV9KeyMaterialProvider());
+function sdkKeyMaterial(version: LedgerVersion): WasmKeyMaterialProvider {
+  return (sdkKeys[version] ??= makeSdkKeyMaterial[version]());
 }
 
 // Contract and connector proofs read only zswap circuits from it, which both generations share.
@@ -193,26 +217,34 @@ function zkirDispatchingProvider(keys: CircuitKeySource): ledger.ProvingProvider
   };
 }
 
+/** The ledger era whose proof-server framing a preimage is sent in, read from its header. */
+export function preimageEra(preimage: Uint8Array): 'v9' | 'v10' {
+  return beginsWith(preimage, LEDGER10_PREIMAGE_HEADER) ? 'v10' : 'v9';
+}
+
 /** Build the low-level provider used by contracts and the dApp connector. */
 export function createProvingProvider(
   config: ProverConfig,
   keyMaterialProvider: KeyMaterialProvider,
 ): ledger.ProvingProvider {
   if (config.type === 'server') {
-    // A client per key location, since each answers its circuit from that location's keys.
+    // A client per key location and era: each answers its circuit from that location's keys, in
+    // the framing of the ledger that wrote the preimage.
     const clients = new Map<string, ledger.ProvingProvider>();
-    const clientFor = (keyLocation: string) => {
-      let client = clients.get(keyLocation);
+    const clientFor = (keyLocation: string, preimage: Uint8Array) => {
+      const era = preimageEra(preimage);
+      const key = `${era} ${keyLocation}`;
+      let client = clients.get(key);
       if (!client) {
-        client = httpClientProvingProvider(config.url, new KeyMaterialZkConfigProvider(keyMaterialProvider, keyLocation));
-        clients.set(keyLocation, client);
+        client = httpClientProvingProvider(era, config.url, new KeyMaterialZkConfigProvider(keyMaterialProvider, keyLocation));
+        clients.set(key, client);
       }
       return client;
     };
     return {
-      check: (preimage, keyLocation) => clientFor(keyLocation).check(preimage, keyLocation),
+      check: (preimage, keyLocation) => clientFor(keyLocation, preimage).check(preimage, keyLocation),
       prove: (preimage, keyLocation, overwriteBindingInput) =>
-        clientFor(keyLocation).prove(preimage, keyLocation, overwriteBindingInput),
+        clientFor(keyLocation, preimage).prove(preimage, keyLocation, overwriteBindingInput),
     };
   }
   return zkirDispatchingProvider(wasmKeyMaterialProvider(keysFrom(keyMaterialProvider)));
@@ -238,8 +270,8 @@ const ownProofProviderKit: ProofProviderKit = {
 };
 
 /**
- * A contract's keys under the locations the ledger names them with. midnight-js 5 names a call's
- * circuit `contract:<address>/<circuit>?vk=<hash>` in both eras, which resolves through its
+ * A contract's keys under the locations the ledger names them with. midnight-js names a call's
+ * circuit `contract:<address>/<circuit>?vk=<hash>` in every era, which resolves through its
  * verifier-key join as its proof-server client does; a bare circuit name is read as it stands.
  */
 function keysFromZkConfig(zkConfigProvider: ZKConfigProvider<string>, kit: ProofProviderKit): ContractKeys {
@@ -255,8 +287,9 @@ function keysFromZkConfig(zkConfigProvider: ZKConfigProvider<string>, kit: Proof
 }
 
 /**
- * Build the Midnight.js proof provider for contracts of both ledger eras. In process, each
- * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for compactc 0.36.
+ * Build the Midnight.js proof provider for contracts of every ledger era. In process, each
+ * circuit is proved by the zkir for its IR: zkir-v2 for compactc 0.31, zkir-v3 for a ledger-9
+ * build of compactc 0.38, zkir-v4 for its ledger-10 build.
  */
 export function createProofProvider(
   config: ProverConfig,
@@ -267,7 +300,7 @@ export function createProofProvider(
     return kit.httpClientProofProvider({url: config.url, zkConfigProvider});
   }
   const provider = zkirDispatchingProvider(wasmKeyMaterialProvider(keysFromZkConfig(zkConfigProvider, kit)));
-  return kit.createProofProviderFromProvingProviders({v8: provider, v9: provider});
+  return kit.createProofProviderFromProvingProviders({v8: provider, v9: provider, v10: provider});
 }
 
 type EitherLike<R> = {readonly _tag: 'Left'; readonly left: unknown} | {readonly _tag: 'Right'; readonly right: R};
@@ -283,58 +316,78 @@ function orThrow<R>(either: EitherLike<R>): R {
 /**
  * Build the wallet facade's proving service, with a backend per ledger version.
  * A transaction is proved by the backend for the ledger version that authored
- * its bytes, and the boundary between the two is the chain's fork schedule.
+ * its bytes, and the boundaries between them are the chain's fork schedule.
  */
 export function createWalletProvingService(config: ProverConfig, forks: ProtocolVersion.ForkSchedule): WalletProvingService {
   if (config.type === 'server') {
     // One proof server under every key: the SDK drives it with each ledger
-    // version on its own side of the fork.
+    // version in its own epoch.
     return orThrow(makeDefaultVersionedProvingService({provingServerUrl: new URL(config.url)}, forks));
   }
 
-  // The SDK's in-process prover works on bytes and serves both ledger versions
-  // with the same published circuits. It spawns the package's proof-worker.js,
+  // The SDK's in-process prover works on bytes and serves every ledger version
+  // with its published circuits. It spawns the package's proof-worker.js,
   // which Node resolves from node_modules.
   if (typeof process !== 'undefined' && process.versions?.node) {
-    return orThrow(makeDefaultVersionedProvingService({provers: {v8: {kind: 'wasm'}, v9: {kind: 'wasm'}}}, forks));
+    return orThrow(
+      makeDefaultVersionedProvingService({provers: {v8: {kind: 'wasm'}, v9: {kind: 'wasm'}, v10: {kind: 'wasm'}}}, forks),
+    );
   }
 
   // Browser bundles do not emit the SDK's proof-worker.js, so prove through the
   // installed factory instead (the extension plugs its proof-worker pool in there),
-  // framed by each ledger version on its own side of the fork, with that version's
-  // key material. The SDK publishes its circuits as ZKIR v2 for both versions.
+  // framed by each ledger version in its own epoch, with that version's key
+  // material. The SDK publishes ledger-v8 and v9 circuits as ZKIR v2, and ledger-v10's
+  // as ZKIR v4.
+  const epochs = ledgerEpochsOf(forks);
   const v9Keys = sdkKeyMaterial('v9');
   const v9Provider = wasmProvingFactory(v9Keys, 'v2');
-  const v8Epoch = ProtocolVersion.epochOf(ProtocolVersion.MinSupportedVersion, forks.v9);
-  const v9Epoch = ProtocolVersion.epochOf(forks.v9, forks.v9);
+  const v10Keys = sdkKeyMaterial('v10');
+  const v10Provider = wasmProvingFactory(v10Keys, 'v4');
   const services = orThrow(
     ProtocolVersion.makeRegistry<VersionProvingServiceEffect>([
-      // A chain born on ledger-v9 has no ledger-v8 epoch to register.
-      ...(forks.v9 > ProtocolVersion.MinSupportedVersion
+      ...(epochs.v8
         ? [
             {
-              range: v8Epoch,
+              range: epochs.v8,
               value: onlyFrom(
                 fromV8ProvingProvider(wasmProvingFactory(sdkKeyMaterial('v8'), 'v2')),
                 isV8Transaction,
-                v8Epoch,
+                epochs.v8,
+              ),
+            },
+          ]
+        : []),
+      ...(epochs.v9
+        ? [
+            {
+              range: epochs.v9,
+              value: onlyFrom(
+                // Delegated, not spread: zkir's default provider is a wasm-bindgen class
+                // whose check/prove live on its prototype.
+                fromV9ProvingProvider({
+                  check: (preimage, keyLocation) => v9Provider.check(preimage, keyLocation),
+                  prove: (preimage, keyLocation, overwriteBindingInput) =>
+                    v9Provider.prove(preimage, keyLocation, overwriteBindingInput),
+                  lookupKey: (keyLocation) => v9Keys.lookupKey(keyLocation),
+                }),
+                isV9Transaction,
+                epochs.v9,
               ),
             },
           ]
         : []),
       {
-        range: v9Epoch,
+        range: epochs.v10,
         value: onlyFrom(
-          // Delegated, not spread: zkir's default provider is a wasm-bindgen class
-          // whose check/prove live on its prototype.
-          fromV9ProvingProvider({
-            check: (preimage, keyLocation) => v9Provider.check(preimage, keyLocation),
+          fromV10ProvingProvider({
+            check: (preimage, keyLocation) => v10Provider.check(preimage, keyLocation),
             prove: (preimage, keyLocation, overwriteBindingInput) =>
-              v9Provider.prove(preimage, keyLocation, overwriteBindingInput),
-            lookupKey: (keyLocation) => v9Keys.lookupKey(keyLocation),
+              v10Provider.prove(preimage, keyLocation, overwriteBindingInput),
+            lookupKey: (keyLocation) => v10Keys.lookupKey(keyLocation),
           }),
-          isV9Transaction,
-          v9Epoch,
+          isV10Transaction,
+          epochs.v10,
         ),
       },
     ]),
@@ -342,11 +395,26 @@ export function createWalletProvingService(config: ProverConfig, forks: Protocol
   return wrapVersionedEffectService(makeVersionedProvingServiceEffect(services));
 }
 
+/**
+ * Each ledger version's range of protocol versions, absent where the chain has none: the SDK's
+ * own rule (capabilities `ledgerEpochsOf`, which it does not export).
+ */
+function ledgerEpochsOf(forks: ProtocolVersion.ForkSchedule) {
+  return {
+    v8: forks.v9 > ProtocolVersion.MinSupportedVersion ? ProtocolVersion.epochIn(ProtocolVersion.MinSupportedVersion, forks) : undefined,
+    v9: forks.v10 > forks.v9 ? ProtocolVersion.epochIn(forks.v9, forks) : undefined,
+    v10: ProtocolVersion.epochIn(forks.v10, forks),
+  };
+}
+
 const isV8Transaction = (transaction: AnyVersionUnprovenTransaction): transaction is V8UnprovenTransaction =>
   transaction instanceof ledger.Transaction;
 
 const isV9Transaction = (transaction: AnyVersionUnprovenTransaction): transaction is V9UnprovenTransaction =>
   transaction instanceof ledgerV9.Transaction;
+
+const isV10Transaction = (transaction: AnyVersionUnprovenTransaction): transaction is V10UnprovenTransaction =>
+  transaction instanceof ledgerV10.Transaction;
 
 /**
  * Admits only its own ledger version's transactions, as the SDK's registry entries
@@ -364,7 +432,7 @@ function onlyFrom<TProven extends AnyVersionUnboundTransaction, TUnproven extend
         ? service.prove(transaction)
         : Effect.fail(
             new ProvingEpochMismatchError({
-              message: `The proving backend registered for protocol versions [${epoch[0]}, ${epoch[1]}) was handed a transaction built by the other ledger version.`,
+              message: `The proving backend registered for protocol versions [${epoch[0]}, ${epoch[1]}) was handed a transaction built by another ledger version.`,
               epoch,
             }),
           ),

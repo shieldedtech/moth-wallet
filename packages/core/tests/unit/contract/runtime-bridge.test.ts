@@ -1,5 +1,5 @@
 // A contract project's own onchain-runtime, a second copy of moth's, refuses an authority
-// moth's copy made until the deploy bridges it, for both ledger eras' runtimes.
+// moth's copy made until the deploy bridges it, for every ledger era's runtime.
 
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {cp, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -9,7 +9,12 @@ import {dirname, join} from 'node:path';
 import {bridgeMaintenanceAuthority} from '../../../src/contract/runtime-bridge.js';
 
 const fromMoth = createRequire(import.meta.url);
-const RUNTIMES = ['@midnight-ntwrk/onchain-runtime-v3', '@midnightntwrk/onchain-runtime-v4'];
+/** Each era's onchain-runtime, and the compact-runtime a contract module reaches it through. */
+const RUNTIMES: Record<string, string> = {
+  '@midnight-ntwrk/onchain-runtime-v3': '@midnight-ntwrk/compact-runtime',
+  '@midnightntwrk/onchain-runtime-v4': '@midnightntwrk/compact-runtime-v1',
+  '@midnightntwrk/onchain-runtime-v5': '@midnightntwrk/compact-runtime-v2',
+};
 
 /** The directory of moth's copy of a runtime package, whose entry file sits at its root. */
 function packageDir(name: string): string {
@@ -31,9 +36,9 @@ async function projectWith(name: string, nested: boolean): Promise<{root: string
   const root = await mkdtemp(join(home, 'project-'));
   let modules = join(root, 'node_modules');
   if (nested) {
-    const compactRuntime = join(modules, '@midnight-ntwrk', 'compact-runtime');
+    const compactRuntime = join(modules, RUNTIMES[name]);
     await mkdir(compactRuntime, {recursive: true});
-    await writeFile(join(compactRuntime, 'package.json'), JSON.stringify({name: '@midnight-ntwrk/compact-runtime', main: 'index.js'}));
+    await writeFile(join(compactRuntime, 'package.json'), JSON.stringify({name: RUNTIMES[name], main: 'index.js'}));
     await writeFile(join(compactRuntime, 'index.js'), '');
     modules = join(compactRuntime, 'node_modules');
   }
@@ -44,9 +49,9 @@ async function projectWith(name: string, nested: boolean): Promise<{root: string
 }
 
 describe('bridgeMaintenanceAuthority', () => {
-  for (const name of RUNTIMES) {
+  for (const name of Object.keys(RUNTIMES)) {
     for (const nested of [false, true]) {
-      it(`lets ${name}${nested ? ' under compact-runtime' : ''} take moth's authority`, async () => {
+      it(`lets ${name}${nested ? ` under ${RUNTIMES[name]}` : ''} take moth's authority`, async () => {
         const moth = fromMoth(name);
         const {root, runtime} = await projectWith(name, nested);
         const foreign = new moth.ContractMaintenanceAuthority([], 1, 0n);

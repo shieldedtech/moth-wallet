@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 import {resolve as resolvePath} from 'node:path';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import type {TransactionResult} from '../types/transaction.js';
 import {resolveProverConfig, type NetworkConfig} from '../types/network.js';
 import type {DerivedKeys} from '../types/wallet.js';
@@ -19,7 +20,7 @@ import type {WalletKeys} from '../sync/operations.js';
 import {unshieldedSecretOf} from './wallet-provider.js';
 import {loadMidnightJs, openContract, publicDataProviderFor} from './midnight-js.js';
 import {BUNDLED_CONTRACT_PROJECT_DIR} from './bundled.js';
-import type {ContractStateRead} from '@midnight-ntwrk/midnight-js/types';
+import type {ContractStateRead} from '@midnightntwrk/midnight-js/types';
 
 export interface InsertVerifierKeyOptions {
   /** Address of the already-deployed contract */
@@ -255,10 +256,10 @@ async function insertBatchViaSDK(options: InsertVerifierKeysOptions): Promise<Ba
   if (skipExisting) {
     try {
       // The state comes back as bytes tagged with the ledger era that wrote
-      // them; either ledger's ContractState lists the circuits it defines.
+      // them; every ledger's ContractState lists the circuits it defines.
       const read = await providers.publicDataProvider.queryContractState(contractAddress);
       if (read) {
-        const state = read.contractState.deserialize({v8: ledgerV8.ContractState, v9: ledgerV9.ContractState});
+        const state = read.contractState.deserialize(CONTRACT_STATE_BY_ERA);
         for (const op of state.operations()) existingOps.add(typeof op === 'string' ? op : new TextDecoder().decode(op));
       }
     } catch (e) {
@@ -463,10 +464,11 @@ function causeMessage(err: any): string {
 // fresh contract has an unnamed 1-of-1 superuser; losing that DB freezes the circuit
 // set, and copying it hands the contract over silently.
 //
-// So the update is built from ledger-9 types: a `ContractMaintenanceAuthority` with
-// the committee and threshold asked for, wrapped in `ReplaceAuthority`, signed by a
-// threshold of the CURRENT authority, and submitted as an intent carrying nothing
-// else. `LedgerTransaction.seal` re-reads it from bytes, so any ledger-9 copy builds it.
+// So the update is built from the ledger the chain runs, ledger 9 or ledger 10: a
+// `ContractMaintenanceAuthority` with the committee and threshold asked for, wrapped in
+// `ReplaceAuthority`, signed by a threshold of the CURRENT authority, and submitted as an
+// intent carrying nothing else. `LedgerTransaction.seal` re-reads it from bytes, so any
+// copy of that ledger builds it.
 // ─────────────────────────────────────────────────────────────────────────
 
 /**
@@ -560,11 +562,56 @@ const describeAuthority = (cma: {
   };
 };
 
+/** Each ledger era's ContractState, to read a state written by any of them. */
+const CONTRACT_STATE_BY_ERA = {v8: ledgerV8.ContractState, v9: ledgerV9.ContractState, v10: ledgerV10.ContractState};
+
 /** The authority in a state read, whichever ledger era wrote the state. */
 function authorityOf(read: ContractStateRead): AuthorityDescription {
-  const state = read.contractState.deserialize({v8: ledgerV8.ContractState, v9: ledgerV9.ContractState});
+  const state = read.contractState.deserialize(CONTRACT_STATE_BY_ERA);
   return describeAuthority(state.maintenanceAuthority);
 }
+
+/** What an authority update holds, whichever ledger builds it. */
+interface AuthorityUpdateParts {
+  networkId: string;
+  contractAddress: string;
+  committee: TaggedKey[];
+  threshold: number;
+  /** The CURRENT authority's counter, which the update is checked against. */
+  previousCounter: bigint;
+  signers: readonly AuthoritySigner[];
+  ttl: Date;
+}
+
+/**
+ * The unproven transaction that replaces a contract's authority, per ledger. The wallet refuses a
+ * transaction of a ledger it is not acting at, and each ledger refuses the other's objects, so a
+ * signature or an authority is always the building ledger's own. The new authority's counter is
+ * one past the current one; the update itself is valid against the current one.
+ */
+const AUTHORITY_UPDATE = {
+  v9: (parts: AuthorityUpdateParts) => {
+    const authority = new ledgerV9.ContractMaintenanceAuthority(parts.committee, parts.threshold, parts.previousCounter + 1n);
+    let update = new ledgerV9.MaintenanceUpdate(
+      parts.contractAddress, [new ledgerV9.ReplaceAuthority(authority)], parts.previousCounter);
+    // Every signature is over the same bytes, which lets custodians sign separately.
+    const dataToSign: Uint8Array = update.dataToSign;
+    for (const signer of parts.signers) {
+      update = update.addSignature(BigInt(signer.index), ledgerV9.signData(taggedKey(signer.signingKey, 'A signing key'), dataToSign));
+    }
+    return ledgerV9.Transaction.fromParts(parts.networkId, undefined, undefined, ledgerV9.Intent.new(parts.ttl).addMaintenanceUpdate(update));
+  },
+  v10: (parts: AuthorityUpdateParts) => {
+    const authority = new ledgerV10.ContractMaintenanceAuthority(parts.committee, parts.threshold, parts.previousCounter + 1n);
+    let update = new ledgerV10.MaintenanceUpdate(
+      parts.contractAddress, [new ledgerV10.ReplaceAuthority(authority)], parts.previousCounter);
+    const dataToSign: Uint8Array = update.dataToSign;
+    for (const signer of parts.signers) {
+      update = update.addSignature(BigInt(signer.index), ledgerV10.signData(taggedKey(signer.signingKey, 'A signing key'), dataToSign));
+    }
+    return ledgerV10.Transaction.fromParts(parts.networkId, undefined, undefined, ledgerV10.Intent.new(parts.ttl).addMaintenanceUpdate(update));
+  },
+};
 
 export async function replaceAuthority(options: ReplaceAuthorityOptions): Promise<ReplaceAuthorityResult> {
   const {contractAddress, committee, threshold, renounce, network, artifactPath} = options;
@@ -692,25 +739,25 @@ async function replaceAuthorityViaSDK(options: ReplaceAuthorityOptions): Promise
       `${signers.length === 1 ? 'was' : 'were'} given. Collect the rest before submitting.`);
   }
 
-  // The new authority's counter is exactly one past the current one; the update
-  // itself is valid against the current one (the ledger's replay protection).
   const nextThreshold = renounce ? 1 : threshold;
   const nextCommittee = renounce ? [] : committee.map((key) => taggedKey(key, 'A committee key'));
-  const newAuthority = new ledgerV9.ContractMaintenanceAuthority(nextCommittee, nextThreshold, previous.counter + 1n);
 
-  let update = new ledgerV9.MaintenanceUpdate(
-    contractAddress, [new ledgerV9.ReplaceAuthority(newAuthority)], previous.counter);
-  // Every signature is over the same bytes, which lets custodians sign separately.
-  const dataToSign: Uint8Array = update.dataToSign;
-  for (const signer of signers) {
-    update = update.addSignature(BigInt(signer.index), ledgerV9.signData(taggedKey(signer.signingKey, 'A signing key'), dataToSign));
-  }
-
-  const ttl = new Date(Date.now() + providers.config.ttlSeconds * 1000);
+  // Built for the era of the network's latest block, the reading midnight-js checks a
+  // submission against. Below ledger 10 it stays a ledger-9 update, as it always was.
+  const {latestNetworkLedgerVersion} = await import('@midnightntwrk/midnight-js');
+  const era = (await latestNetworkLedgerVersion(providers.publicDataProvider)) === 'v10' ? 'v10' : 'v9';
   const unprovenTx = midnightJs.types.LedgerTransaction.seal(
-    'v9',
+    era,
     'Unproven',
-    ledgerV9.Transaction.fromParts(network.id, undefined, undefined, ledgerV9.Intent.new(ttl).addMaintenanceUpdate(update)),
+    AUTHORITY_UPDATE[era]({
+      networkId: network.id,
+      contractAddress,
+      committee: nextCommittee,
+      threshold: nextThreshold,
+      previousCounter: previous.counter,
+      signers,
+      ttl: new Date(Date.now() + providers.config.ttlSeconds * 1000),
+    }),
   );
 
   const result: any = await (midnightJs.contracts.submitTx as any)(providers, {unprovenTx});

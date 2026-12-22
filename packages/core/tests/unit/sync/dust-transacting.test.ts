@@ -2,15 +2,18 @@ import {describe, it, expect, vi} from 'vitest';
 import {Either} from 'effect';
 import {Transacting, WalletError, CoinsAndBalances} from '@midnightntwrk/wallet-sdk/dust/v1';
 import * as V2 from '@midnightntwrk/wallet-sdk/dust/v2';
+import * as V3 from '@midnightntwrk/wallet-sdk/dust/v3';
 import {DustWallet} from '@midnightntwrk/wallet-sdk/dust';
 import {
   balanceDustFee,
   distributeFeeAcrossInputs,
   TerminatingDustTransacting,
   TerminatingDustTransactingV2,
+  TerminatingDustTransactingV3,
   TerminatingDustWallet,
   terminatingDustTransacting,
   terminatingDustTransactingV2,
+  terminatingDustTransactingV3,
   type DustFeePass,
   type FeeCoin,
 } from '../../../src/sync/dust-transacting.js';
@@ -226,7 +229,7 @@ const fakeTransaction = (): unknown => ({
   imbalances: (_segment: number, fee: bigint) => new Map([[{tag: 'dust'}, -fee]]),
 });
 
-// wallet-sdk 2.0 ships the same loop in both dust variants, so each variant's
+// The wallet SDK ships the same loop in every dust variant, so each variant's
 // override is held to the same behaviour and the same SDK surface.
 const variants = [
   {
@@ -242,6 +245,13 @@ const variants = [
     factory: terminatingDustTransactingV2,
     Transacting: V2.Transacting,
     WalletError: V2.WalletError,
+  },
+  {
+    name: 'V3 (ledger-v10)',
+    Terminating: TerminatingDustTransactingV3,
+    factory: terminatingDustTransactingV3,
+    Transacting: V3.Transacting,
+    WalletError: V3.WalletError,
   },
 ] as const;
 
@@ -345,7 +355,7 @@ describe('TerminatingDustWallet', () => {
       costParameters: {feeBlocksMargin: 5},
       txHistoryStorage: {},
       indexerClientConnection: {indexerHttpUrl: 'http://127.0.0.1:1'},
-      forks: {v9: 9_000_000n},
+      forks: {v9: 9_000_000n, v10: 10_000_000n},
     } as unknown as Parameters<typeof DustWallet>[0];
     const ours = TerminatingDustWallet(configuration) as unknown as Record<string, unknown>;
     const sdk = DustWallet(configuration) as unknown as Record<string, unknown>;

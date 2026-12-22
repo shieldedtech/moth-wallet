@@ -8,7 +8,7 @@
 // The ledger reports it directly: `Transaction.imbalances(segment)` is the
 // surplus or deficit per token type for one segment, no key material needed.
 //
-// Sign convention (verified against both ledgers in tests/unit/sync/tx-summary.test.ts):
+// Sign convention (verified against each ledger in tests/unit/sync/tx-summary.test.ts):
 // negative means the segment spends more than it provides — the wallet must
 // supply that much — and positive means the segment provides more than it
 // spends, which the wallet collects as change. Segments are summed, because the
@@ -19,13 +19,14 @@
 // The bytes follow one ledger version's rules, and a dApp does not say which.
 // The caller passes the protocol version the wallets are acting at when it has
 // one; the approval prompt can run before a wallet is synced, and then the bytes
-// are tried as ledger-v9 first — where every new chain begins and every forked
-// chain ends up — and as ledger-v8 second.
+// are tried as ledger-v10 first — where every new chain begins and every forked
+// chain ends up — then as ledger-v9 and ledger-v8.
 
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import type {ProtocolVersion} from '@midnightntwrk/wallet-sdk';
-import {isLedgerV9} from './ledger-routing.js';
+import {ledgerVersionAt} from './ledger-routing.js';
 
 /** One token amount the balancing step moves in or out of the wallet. */
 export interface TxTokenAmount {
@@ -49,7 +50,7 @@ export interface TransactionSummary {
   maintenanceUpdates: number;
 }
 
-/** A token type as both ledger versions describe one. */
+/** A token type as every ledger version describes one. */
 export type SummaryTokenType = {tag: 'shielded' | 'unshielded'; raw: string} | {tag: 'dust'};
 
 /**
@@ -63,7 +64,7 @@ type ContractActionShape =
   | {readonly initialState: unknown}
   | {readonly updates: unknown};
 
-/** The members the summary reads; both ledger versions' transactions have them. */
+/** The members the summary reads; every ledger version's transactions have them. */
 export interface SummarizableTransaction {
   readonly intents?: Map<number, {readonly actions: ReadonlyArray<ContractActionShape>}>;
   readonly fallibleOffer?: Map<number, unknown>;
@@ -104,6 +105,25 @@ function decodeV9(txBytes: Uint8Array, sealed: boolean): SummarizableTransaction
       );
 }
 
+function decodeV10(txBytes: Uint8Array, sealed: boolean): SummarizableTransaction {
+  const Transaction = ledgerV10.Transaction;
+  return sealed
+    ? Transaction.deserialize<ledgerV10.SignatureEnabled, ledgerV10.Proof, ledgerV10.Binding>(
+        'signature',
+        'proof',
+        'binding',
+        txBytes
+      )
+    : Transaction.deserialize<ledgerV10.SignatureEnabled, ledgerV10.Proof, ledgerV10.PreBinding>(
+        'signature',
+        'proof',
+        'pre-binding',
+        txBytes
+      );
+}
+
+const DECODERS = {v8: decodeV8, v9: decodeV9, v10: decodeV10} as const;
+
 /**
  * Deserialize a transaction at the stage the connector accepts for balancing:
  * signed and proven, sealed (bound) or unsealed (pre-binding). Same markers the
@@ -117,17 +137,17 @@ export function decodeConnectorTransaction(
   protocolVersion?: ProtocolVersion.ProtocolVersion,
 ): SummarizableTransaction {
   if (protocolVersion !== undefined) {
-    return isLedgerV9(protocolVersion) ? decodeV9(txBytes, sealed) : decodeV8(txBytes, sealed);
+    return DECODERS[ledgerVersionAt(protocolVersion)](txBytes, sealed);
   }
-  try {
-    return decodeV9(txBytes, sealed);
-  } catch (v9Error) {
+  let firstError: unknown;
+  for (const decode of [decodeV10, decodeV9, decodeV8]) {
     try {
-      return decodeV8(txBytes, sealed);
-    } catch {
-      throw v9Error;
+      return decode(txBytes, sealed);
+    } catch (err) {
+      firstError ??= err;
     }
   }
+  throw firstError;
 }
 
 /** Every segment id the transaction carries: the guaranteed section plus one per intent / fallible offer. */
@@ -180,7 +200,7 @@ export function summarizeTransaction(tx: SummarizableTransaction): TransactionSu
   let maintenanceUpdates = 0;
   for (const intent of tx.intents?.values() ?? []) {
     for (const action of intent.actions) {
-      // Told apart by field, not class: an action built by another copy of either ledger is no instance of ours.
+      // Told apart by field, not class: an action built by another copy of a ledger is no instance of ours.
       if ('entryPoint' in action) contractCalls += 1;
       else if ('initialState' in action) contractDeploys += 1;
       else if ('updates' in action) maintenanceUpdates += 1;

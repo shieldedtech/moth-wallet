@@ -7,8 +7,19 @@
 import {createRequire} from 'node:module';
 import {resolve as resolvePath} from 'node:path';
 
-/** compact-runtime 0.16 (ledger 8) runs on onchain-runtime-v3, 0.21 (ledger 9) on v4. */
-const RUNTIMES = ['@midnight-ntwrk/onchain-runtime-v3', '@midnightntwrk/onchain-runtime-v4'] as const;
+/** compact-runtime 0.16 (ledger 8) runs on onchain-runtime-v3, compact-runtime-v1 (ledger 9) on v4, -v2 (ledger 10) on v5. */
+const RUNTIMES = [
+  '@midnight-ntwrk/onchain-runtime-v3',
+  '@midnightntwrk/onchain-runtime-v4',
+  '@midnightntwrk/onchain-runtime-v5',
+] as const;
+
+/** The packages a compiled contract module reaches its onchain-runtime through, one per era. */
+const COMPACT_RUNTIMES = [
+  '@midnight-ntwrk/compact-runtime',
+  '@midnightntwrk/compact-runtime-v1',
+  '@midnightntwrk/compact-runtime-v2',
+] as const;
 
 /**
  * Bridges the maintenance authority setter of each onchain-runtime the project at
@@ -18,10 +29,12 @@ export function bridgeMaintenanceAuthority(projectRoot: string): () => void {
   const fromProject = createRequire(resolvePath(projectRoot, 'node_modules', '_virtual.js'));
   // The contract module reaches its runtime through compact-runtime, which may hold its own.
   const requires = [fromProject];
-  try {
-    requires.unshift(createRequire(fromProject.resolve('@midnight-ntwrk/compact-runtime')));
-  } catch {
-    // No compact-runtime to look under: the project root alone.
+  for (const compactRuntime of COMPACT_RUNTIMES) {
+    try {
+      requires.unshift(createRequire(fromProject.resolve(compactRuntime)));
+    } catch {
+      // The project has no such compact-runtime to look under.
+    }
   }
 
   const patched = new Map<object, PropertyDescriptor>();

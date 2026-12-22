@@ -12,7 +12,7 @@ import {
   createMidnightProviderFromHandlers,
   createWalletProviderFromHandlers,
   LedgerTransaction,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {
   isDustShortfall,
   makeContractWalletProviders,

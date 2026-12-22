@@ -1,5 +1,5 @@
-// These pin moth's side of midnight-js 5: which installed copy an operation runs on, the
-// era an artifact is placed on, and providers that carry either era's transactions.
+// These pin moth's side of midnight-js 7: which installed copy an operation runs on, the
+// era an artifact is placed on, and providers that carry every era's transactions.
 
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {cp, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
@@ -11,6 +11,7 @@ import {createKeystore, type UnshieldedKeystore} from '@midnightntwrk/wallet-sdk
 import {ZswapSecretKeys} from '@midnightntwrk/ledger-v8';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import type {WalletFacade} from '@midnightntwrk/wallet-sdk/facade';
 import {
   assertProvidersSupportEra,
@@ -20,7 +21,7 @@ import {
   SerializedLedgerParameters,
   SerializedZswapChainState,
   type ZKConfigProvider,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {contractEraOf, loadMidnightJs, openContract} from '../../../src/contract/midnight-js.js';
 import {bridgeMaintenanceAuthority} from '../../../src/contract/runtime-bridge.js';
 import {makeContractWalletProviders} from '../../../src/contract/wallet-provider.js';
@@ -31,9 +32,11 @@ import {WalletError} from '../../../src/types/errors.js';
 import {finalizedTransaction, unboundTransaction, unprovenTransaction} from '../../helpers/ledger-transactions.js';
 
 const CORE_PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const ERAS = ['v8', 'v9'] as const;
+const ERAS = ['v8', 'v9', 'v10'] as const;
+const LEDGERS = {v8: ledgerV8, v9: ledgerV9, v10: ledgerV10};
 const MOTH_FT_LEDGER8 = bundledContractBuild('moth-ft', 'v8').artifactPath;
 const MOTH_FT_LEDGER9 = bundledContractBuild('moth-ft', 'v9').artifactPath;
+const MOTH_FT_LEDGER10 = bundledContractBuild('moth-ft', 'v10').artifactPath;
 
 const network = (prover: NetworkConfig['prover']): NetworkConfig => ({
   id: 'undeployed',
@@ -70,13 +73,23 @@ function recordingFacade(finalizedBytes: Uint8Array = new Uint8Array()) {
 const stubKeystore = {signDataAsync: async () => new Uint8Array()} as unknown as UnshieldedKeystore;
 
 describe('contractEraOf', () => {
-  it('places runtime 0.16 artifacts on ledger 8 and runtime 0.21 artifacts on ledger 9', () => {
+  it('places runtime 0.16 on ledger 8, and runtime 0.23 by its on-chain runtime on ledger 9 or 10', () => {
     expect(contractEraOf('0.16.0')).toBe('v8');
-    expect(contractEraOf('0.21.0')).toBe('v9');
+    expect(contractEraOf('0.23.0', '4.0')).toBe('v9');
+    expect(contractEraOf('0.23.0', '5.0')).toBe('v10');
   });
 
-  it('refuses a runtime midnight-js 5 does not run, naming the compilers that do', () => {
-    expect(() => contractEraOf('0.20.0')).toThrow(/runtime 0\.16 \(compactc 0\.31, ledger 8\) or 0\.21 \(compactc 0\.36\.0, ledger 9\)/);
+  it('reads runtime 0.23 with no on-chain runtime declared as ledger 9, as midnight-js does', () => {
+    expect(contractEraOf('0.23.0')).toBe('v9');
+  });
+
+  it('refuses a runtime midnight-js 7 does not run, naming the compilers that do', () => {
+    // compactc 0.36's runtime, which midnight-js 5 ran and 7 refuses.
+    expect(() => contractEraOf('0.21.0')).toThrow(/runtime 0\.16 \(compactc 0\.31, ledger 8\) or 0\.23 \(compactc 0\.38, ledger 9 or 10\)/);
+  });
+
+  it('refuses an on-chain runtime it places on no ledger', () => {
+    expect(() => contractEraOf('0.23.0', '6.0')).toThrow(/on-chain runtime 6\.0/);
   });
 });
 
@@ -91,13 +104,13 @@ describe('loadMidnightJs', () => {
     await rm(scratch, {recursive: true, force: true});
   });
 
-  async function projectWithBarrel(name: string, version: string): Promise<string> {
+  async function projectWithBarrel(name: string, version: string, scope = '@midnightntwrk'): Promise<string> {
     const root = join(scratch, name);
-    const barrel = join(root, 'node_modules', '@midnight-ntwrk', 'midnight-js');
+    const barrel = join(root, 'node_modules', scope, 'midnight-js');
     await mkdir(barrel, {recursive: true});
     await writeFile(
       join(barrel, 'package.json'),
-      JSON.stringify({name: '@midnight-ntwrk/midnight-js', version, exports: {'./package.json': './package.json'}}),
+      JSON.stringify({name: `${scope}/midnight-js`, version, exports: {'./package.json': './package.json'}}),
     );
     return root;
   }
@@ -107,30 +120,39 @@ describe('loadMidnightJs', () => {
     await mkdir(root, {recursive: true});
     const midnightJs = await loadMidnightJs(root);
     expect(midnightJs.projectRoot).toBeUndefined();
-    expect(midnightJs.version).toMatch(/^5\./);
+    expect(midnightJs.version).toMatch(/^7\./);
   });
 
   it("runs the bundled contracts on moth's own copy", async () => {
     expect((await loadMidnightJs(CORE_PACKAGE_DIR)).projectRoot).toBeUndefined();
   });
 
-  it('refuses a project still on midnight-js 4, whose API moth no longer speaks', async () => {
-    const root = await projectWithBarrel('on-4', '4.1.1');
+  it('refuses a project on midnight-js 6, whose contracts moth no longer runs', async () => {
+    const root = await projectWithBarrel('on-6', '6.0.0');
     await expect(loadMidnightJs(root)).rejects.toThrow(WalletError);
-    await expect(loadMidnightJs(root)).rejects.toThrow(/midnight-js 4\.1\.1, and moth runs contracts with midnight-js 5/);
+    await expect(loadMidnightJs(root)).rejects.toThrow(/midnight-js 6\.0\.0, and moth runs contracts with midnight-js 7/);
   });
 
-  /** Stand-ins for midnight-js 5 and its providers, enough to resolve and load. As in
+  // Rather than run its compactc 0.36 contracts on moth's copy, which refuses their runtime.
+  it('refuses a project still on the retired @midnight-ntwrk/midnight-js, naming the move', async () => {
+    const root = await projectWithBarrel('on-retired-5', '5.0.1', '@midnight-ntwrk');
+    await expect(loadMidnightJs(root)).rejects.toThrow(WalletError);
+    await expect(loadMidnightJs(root)).rejects.toThrow(
+      /@midnight-ntwrk\/midnight-js 5\.0\.1, which is retired.*@midnightntwrk scope at 7\.x.*compactc 0\.38/,
+    );
+  });
+
+  /** Stand-ins for midnight-js 7 and its providers, enough to resolve and load. As in
    *  the real package the subpaths live under dist/, reachable only through `exports`. */
   async function installMidnightJs(root: string): Promise<void> {
-    const scope = join(root, 'node_modules', '@midnight-ntwrk');
+    const scope = join(root, 'node_modules', '@midnightntwrk');
     const subpaths = ['contracts', 'types', 'protocol/v9'];
     await mkdir(join(scope, 'midnight-js', 'dist', 'protocol'), {recursive: true});
     await writeFile(
       join(scope, 'midnight-js', 'package.json'),
       JSON.stringify({
-        name: '@midnight-ntwrk/midnight-js',
-        version: '5.0.1',
+        name: '@midnightntwrk/midnight-js',
+        version: '7.0.0-rc.1',
         type: 'module',
         exports: Object.fromEntries([['./package.json', './package.json'], ...subpaths.map((sub) => [`./${sub}`, `./dist/${sub}.js`])]),
       }),
@@ -139,7 +161,7 @@ describe('loadMidnightJs', () => {
     for (const provider of ['node-zk-config', 'indexer-public-data', 'level-private-state', 'http-client-proof']) {
       const dir = join(scope, `midnight-js-${provider}-provider`);
       await mkdir(dir, {recursive: true});
-      await writeFile(join(dir, 'package.json'), JSON.stringify({name: `@midnight-ntwrk/midnight-js-${provider}-provider`, type: 'module', main: 'index.js'}));
+      await writeFile(join(dir, 'package.json'), JSON.stringify({name: `@midnightntwrk/midnight-js-${provider}-provider`, type: 'module', main: 'index.js'}));
       await writeFile(join(dir, 'index.js'), 'export {};\n');
     }
   }
@@ -161,10 +183,10 @@ describe('loadMidnightJs', () => {
     expect((await loadMidnightJs(fresh)).projectRoot).toBe(fresh);
   });
 
-  it("refuses a midnight-js 5 project without the provider packages, rather than mixing in moth's", async () => {
-    const root = await projectWithBarrel('on-5', '5.0.0');
+  it("refuses a midnight-js 7 project without the provider packages, rather than mixing in moth's", async () => {
+    const root = await projectWithBarrel('on-7', '7.0.0');
     await expect(loadMidnightJs(root)).rejects.toThrow(
-      /not @midnight-ntwrk\/midnight-js-node-zk-config-provider, .*@midnight-ntwrk\/midnight-js-http-client-proof-provider/,
+      /not @midnightntwrk\/midnight-js-node-zk-config-provider, .*@midnightntwrk\/midnight-js-http-client-proof-provider/,
     );
   });
 });
@@ -172,7 +194,7 @@ describe('loadMidnightJs', () => {
 describe('makeContractWalletProviders', () => {
   const factories = {createWalletProviderFromHandlers, createMidnightProviderFromHandlers};
 
-  it('serves both ledger eras', () => {
+  it('serves every ledger era', () => {
     const {walletProvider, midnightProvider} = makeContractWalletProviders({
       facade: recordingFacade().facade,
       keystore: stubKeystore,
@@ -180,8 +202,8 @@ describe('makeContractWalletProviders', () => {
       encryptionPublicKey: 'enc',
       factories,
     });
-    expect(walletProvider.supportedEras).toEqual(['v8', 'v9']);
-    expect(midnightProvider.supportedEras).toEqual(['v8', 'v9']);
+    expect(walletProvider.supportedEras).toEqual(['v8', 'v9', 'v10']);
+    expect(midnightProvider.supportedEras).toEqual(['v8', 'v9', 'v10']);
     expect(walletProvider.getCoinPublicKey()).toBe('coin');
     expect(walletProvider.getEncryptionPublicKey()).toBe('enc');
   });
@@ -237,9 +259,9 @@ describe('createProofProvider', () => {
 
   afterAll(() => setWasmProvingProviderFactory(null));
 
-  it('proves both ledger eras with the proof server', () => {
+  it('proves every ledger era with the proof server', () => {
     const proofProvider = createProofProvider({type: 'server', url: 'http://127.0.0.1:9'}, zkConfigProvider);
-    expect(proofProvider.supportedEras).toEqual(['v8', 'v9']);
+    expect(proofProvider.supportedEras).toEqual(['v8', 'v9', 'v10']);
   });
 
   for (const era of ERAS) {
@@ -251,11 +273,9 @@ describe('createProofProvider', () => {
         },
       }));
       const proofProvider = createProofProvider({type: 'wasm'}, zkConfigProvider);
-      expect(proofProvider.supportedEras).toEqual(['v8', 'v9']);
+      expect(proofProvider.supportedEras).toEqual(['v8', 'v9', 'v10']);
 
-      const proven = await proofProvider.proveTx(
-        LedgerTransaction.seal(era, 'Unproven', era === 'v8' ? unprovenTransaction('v8') : unprovenTransaction('v9')),
-      );
+      const proven = await proofProvider.proveTx(LedgerTransaction.seal(era, 'Unproven', unprovenTransaction(era as never)));
 
       expect(proven.era).toBe(era);
       expect(proven.stage).toBe('Unbound');
@@ -288,7 +308,7 @@ describe('openContract', () => {
   };
 
   for (const prover of [{type: 'wasm'}, {type: 'server', url: 'http://127.0.0.1:9'}] as const) {
-    it(`hands midnight-js the bundled moth-ft as a ledger-8 instance, with providers for both eras (${prover.type} prover)`, async () => {
+    it(`hands midnight-js the bundled moth-ft as a ledger-8 instance, with providers for every era (${prover.type} prover)`, async () => {
       const session = await openContract({
         ...common,
         artifactPath: MOTH_FT_LEDGER8,
@@ -306,46 +326,53 @@ describe('openContract', () => {
     });
   }
 
-  it('hands midnight-js the ledger-9 build of moth-ft as a CompiledContract, with providers for both eras', async () => {
-    const session = await openContract({
-      ...common,
-      artifactPath: MOTH_FT_LEDGER9,
-      projectDir: CORE_PACKAGE_DIR,
-      network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+  const COMPILED_BUILDS = [
+    {era: 'v9', artifactPath: MOTH_FT_LEDGER9, runtime: 'compact-runtime-v1', onchainRuntime: 'onchain-runtime-v4'},
+    {era: 'v10', artifactPath: MOTH_FT_LEDGER10, runtime: 'compact-runtime-v2', onchainRuntime: 'onchain-runtime-v5'},
+  ] as const;
+
+  for (const build of COMPILED_BUILDS) {
+    it(`hands midnight-js the ledger-${build.era.slice(1)} build of moth-ft as a CompiledContract, with providers for every era`, async () => {
+      const session = await openContract({
+        ...common,
+        artifactPath: build.artifactPath,
+        projectDir: CORE_PACKAGE_DIR,
+        network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+      });
+
+      expect(session.era).toBe(build.era);
+      expect(session.midnightJs.projectRoot).toBeUndefined();
+      expect((session.midnightJs.CompiledContract as any).getCompiledAssetsPath(session.compiledContract)).toBe(build.artifactPath);
+      for (const era of ERAS) {
+        expect(() => assertProvidersSupportEra(era, session.providers)).not.toThrow();
+      }
     });
 
-    expect(session.era).toBe('v9');
-    expect(session.midnightJs.projectRoot).toBeUndefined();
-    expect((session.midnightJs.CompiledContract as any).getCompiledAssetsPath(session.compiledContract)).toBe(MOTH_FT_LEDGER9);
-    for (const era of ERAS) {
-      expect(() => assertProvidersSupportEra(era, session.providers)).not.toThrow();
-    }
-  });
+    // The build's compact-runtime and midnight-js must share the one pinned onchain-runtime.
+    // The deploy has no circuit to prove, so the proof server is never asked.
+    it(`builds and proves a ledger-${build.era.slice(1)} deploy of the bundled moth-ft`, async () => {
+      const session = await openContract({
+        ...common,
+        artifactPath: build.artifactPath,
+        projectDir: CORE_PACKAGE_DIR,
+        network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+      });
+      const {providers} = session;
+      const unsubmitted = await session.midnightJs.contracts.createUnprovenDeployTxFromVerifierKeys(
+        providers.zkConfigProvider,
+        common.coinPublicKey,
+        {compiledContract: session.compiledContract},
+        common.encryptionPublicKey,
+        providers.config,
+      );
+      expect(unsubmitted.private.unprovenTx.era).toBe(build.era);
+      expect(unsubmitted.public.initialContractState.era).toBe(build.era);
 
-  // The ledger-9 build's compact-runtime 0.21 and midnight-js must share the one pinned
-  // onchain-runtime-v4. The deploy has no circuit to prove, so the proof server is never asked.
-  it('builds and proves a ledger-9 deploy of the bundled moth-ft', async () => {
-    const session = await openContract({
-      ...common,
-      artifactPath: MOTH_FT_LEDGER9,
-      projectDir: CORE_PACKAGE_DIR,
-      network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+      const proven = await providers.proofProvider.proveTx(unsubmitted.private.unprovenTx);
+      expect(proven.era).toBe(build.era);
+      expect(proven.stage).toBe('Unbound');
     });
-    const {providers} = session;
-    const unsubmitted = await session.midnightJs.contracts.createUnprovenDeployTxFromVerifierKeys(
-      providers.zkConfigProvider,
-      common.coinPublicKey,
-      {compiledContract: session.compiledContract},
-      common.encryptionPublicKey,
-      providers.config,
-    );
-    expect(unsubmitted.private.unprovenTx.era).toBe('v9');
-    expect(unsubmitted.public.initialContractState.era).toBe('v9');
-
-    const proven = await providers.proofProvider.proveTx(unsubmitted.private.unprovenTx);
-    expect(proven.era).toBe('v9');
-    expect(proven.stage).toBe('Unbound');
-  });
+  }
 
   // Running a circuit is where the contract module and midnight-js trade the most runtime
   // objects. Proving the call needs the circuit's keys, so this stops at the unproven call.
@@ -353,7 +380,7 @@ describe('openContract', () => {
     it(`runs mintUnshielded of the ${era} build of moth-ft against the state its deploy wrote`, async () => {
       const session = await openContract({
         ...common,
-        artifactPath: era === 'v8' ? MOTH_FT_LEDGER8 : MOTH_FT_LEDGER9,
+        artifactPath: bundledContractBuild('moth-ft', era).artifactPath,
         projectDir: CORE_PACKAGE_DIR,
         network: network({type: 'server', url: 'http://127.0.0.1:9'}),
       });
@@ -366,7 +393,7 @@ describe('openContract', () => {
         common.encryptionPublicKey,
         providers.config,
       );
-      const ledger = era === 'v8' ? ledgerV8 : ledgerV9;
+      const ledger = LEDGERS[era];
       const call = {
         compiledContract: session.compiledContract,
         contractAddress: deploy.public.contractAddress,
@@ -386,7 +413,7 @@ describe('openContract', () => {
             )
           : await contracts.createUnprovenCallTxFromInitialStates(
               providers.zkConfigProvider,
-              {...call, initialZswapChainState: SerializedZswapChainState.fromBytes('v9', new ledgerV9.ZswapChainState().serialize())} as never,
+              {...call, initialZswapChainState: SerializedZswapChainState.fromBytes(era, new ledger.ZswapChainState().serialize())} as never,
               common.encryptionPublicKey,
             );
 
@@ -431,12 +458,12 @@ describe('openContract', () => {
     }
   });
 
-  // The in-process prover reads ZKIR v3 as well (see tests/unit/proof/zkir-dispatch.test.ts).
-  it('opens a ledger-9 contract with the in-process prover, with providers for both eras', async () => {
+  // The in-process prover reads ZKIR v3 and v4 as well (see tests/unit/proof/zkir-dispatch.test.ts).
+  it('opens a ledger-9 contract with the in-process prover, with providers for every era', async () => {
     const managed = join(home, 'project', 'managed', 'ledger9');
     await mkdir(join(managed, 'compiler'), {recursive: true});
     await mkdir(join(managed, 'contract'), {recursive: true});
-    await writeFile(join(managed, 'compiler', 'contract-info.json'), JSON.stringify({'runtime-version': '0.21.0'}));
+    await writeFile(join(managed, 'compiler', 'contract-info.json'), JSON.stringify({'runtime-version': '0.23.0'}));
     await writeFile(join(managed, 'contract', 'index.js'), 'export class Contract {}\n');
 
     const session = await openContract({
@@ -454,65 +481,72 @@ describe('openContract', () => {
 
   // A project with its own compact-runtime but no midnight-js runs on moth's midnight-js,
   // whose maintenance authority its contract's runtime refuses until the deploy bridges it.
-  it('deploys a ledger-9 contract from a project with compact-runtime but no midnight-js', async () => {
-    const project = join(home, 'runtime-only');
-    const modules = join(project, 'node_modules');
-    const fromCore = (path: string) => join(CORE_PACKAGE_DIR, '..', '..', 'node_modules', path);
-    for (const pkg of ['@midnight-ntwrk/compact-runtime', '@midnightntwrk/onchain-runtime-v4']) {
-      await cp(fromCore(pkg), join(modules, pkg), {recursive: true});
-    }
-    await symlink(fromCore('object-inspect'), join(modules, 'object-inspect'));
-    const artifactPath = join(project, 'contracts', 'managed');
-    await cp(MOTH_FT_LEDGER9, artifactPath, {recursive: true});
+  for (const build of COMPILED_BUILDS) {
+    it(`deploys a ledger-${build.era.slice(1)} contract from a project with compact-runtime but no midnight-js`, async () => {
+      const era = build.era;
+      const ledger = LEDGERS[era];
+      const project = join(home, `runtime-only-${era}`);
+      const modules = join(project, 'node_modules');
+      const fromCore = (path: string) => join(CORE_PACKAGE_DIR, '..', '..', 'node_modules', path);
+      for (const pkg of [`@midnightntwrk/${build.runtime}`, `@midnightntwrk/${build.onchainRuntime}`]) {
+        await cp(fromCore(pkg), join(modules, pkg), {recursive: true});
+      }
+      await symlink(fromCore('object-inspect'), join(modules, 'object-inspect'));
+      // The runtime nests the @noble/hashes it needs and takes @noble/curves from the root install.
+      await mkdir(join(modules, '@noble'), {recursive: true});
+      await symlink(fromCore('@noble/curves'), join(modules, '@noble', 'curves'));
+      const artifactPath = join(project, 'contracts', 'managed');
+      await cp(build.artifactPath, artifactPath, {recursive: true});
 
-    const session = await openContract({
-      ...common,
-      artifactPath,
-      projectDir: project,
-      network: network({type: 'server', url: 'http://127.0.0.1:9'}),
-    });
-    expect(session.midnightJs.projectRoot).toBeUndefined();
-    const {contracts} = session.midnightJs;
-    const {providers} = session;
-    const deploy = () =>
-      contracts.createUnprovenDeployTxFromVerifierKeys(
+      const session = await openContract({
+        ...common,
+        artifactPath,
+        projectDir: project,
+        network: network({type: 'server', url: 'http://127.0.0.1:9'}),
+      });
+      expect(session.midnightJs.projectRoot).toBeUndefined();
+      const {contracts} = session.midnightJs;
+      const {providers} = session;
+      const deploy = () =>
+        contracts.createUnprovenDeployTxFromVerifierKeys(
+          providers.zkConfigProvider,
+          common.coinPublicKey,
+          {compiledContract: session.compiledContract},
+          common.encryptionPublicKey,
+          providers.config,
+        );
+
+      await expect(deploy()).rejects.toThrow(/maintenance authority/);
+
+      const unbridge = bridgeMaintenanceAuthority(project);
+      let unsubmitted: Awaited<ReturnType<typeof deploy>>;
+      try {
+        unsubmitted = await deploy();
+      } finally {
+        unbridge();
+      }
+      const proven = await providers.proofProvider.proveTx(unsubmitted.private.unprovenTx);
+      expect(proven.era).toBe(era);
+      expect(proven.stage).toBe('Unbound');
+
+      // After the deploy the project's contract runs against the state it wrote, unbridged.
+      const call: any = await contracts.createUnprovenCallTxFromInitialStates(
         providers.zkConfigProvider,
-        common.coinPublicKey,
-        {compiledContract: session.compiledContract},
+        {
+          compiledContract: session.compiledContract,
+          contractAddress: unsubmitted.public.contractAddress,
+          circuitId: 'mintUnshielded',
+          args: [{bytes: new Uint8Array(32).fill(7)}, 1_000n],
+          coinPublicKey: common.coinPublicKey,
+          initialContractState: unsubmitted.public.initialContractState,
+          ledgerParameters: SerializedLedgerParameters.fromBytes(era, ledger.LedgerParameters.initialParameters().serialize()),
+          initialZswapChainState: SerializedZswapChainState.fromBytes(era, new ledger.ZswapChainState().serialize()),
+          config: providers.config,
+        } as never,
         common.encryptionPublicKey,
-        providers.config,
       );
-
-    await expect(deploy()).rejects.toThrow(/maintenance authority/);
-
-    const unbridge = bridgeMaintenanceAuthority(project);
-    let unsubmitted: Awaited<ReturnType<typeof deploy>>;
-    try {
-      unsubmitted = await deploy();
-    } finally {
-      unbridge();
-    }
-    const proven = await providers.proofProvider.proveTx(unsubmitted.private.unprovenTx);
-    expect(proven.era).toBe('v9');
-    expect(proven.stage).toBe('Unbound');
-
-    // After the deploy the project's contract runs against the state it wrote, unbridged.
-    const call: any = await contracts.createUnprovenCallTxFromInitialStates(
-      providers.zkConfigProvider,
-      {
-        compiledContract: session.compiledContract,
-        contractAddress: unsubmitted.public.contractAddress,
-        circuitId: 'mintUnshielded',
-        args: [{bytes: new Uint8Array(32).fill(7)}, 1_000n],
-        coinPublicKey: common.coinPublicKey,
-        initialContractState: unsubmitted.public.initialContractState,
-        ledgerParameters: SerializedLedgerParameters.fromBytes('v9', ledgerV9.LedgerParameters.initialParameters().serialize()),
-        initialZswapChainState: SerializedZswapChainState.fromBytes('v9', new ledgerV9.ZswapChainState().serialize()),
-        config: providers.config,
-      } as never,
-      common.encryptionPublicKey,
-    );
-    expect(call.private.unprovenTx.era).toBe('v9');
-    expect(call.private.result).toHaveLength(32);
-  });
+      expect(call.private.unprovenTx.era).toBe(era);
+      expect(call.private.result).toHaveLength(32);
+    });
+  }
 });

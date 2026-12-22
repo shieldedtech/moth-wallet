@@ -1,18 +1,19 @@
 // Which ledger reads which bytes, by protocol version.
 //
-// wallet-sdk 2.0 runs ledger-v8 below the chain's fork version and ledger-v9
-// from it, and every transaction it hands out or takes in is a WalletTransaction
+// wallet-sdk 3 runs ledger-v8 below the chain's `forks.v9`, ledger-v9 from it
+// and ledger-v10 from `forks.v10`, and every transaction it hands out or takes in is a WalletTransaction
 // handle stamped with the protocol version that authored its bytes. Bytes that
 // reach moth from outside the SDK — a dApp's transaction, a hex payload on the
 // daemon socket — carry no stamp; the facade's adoptTransaction reads them with
 // the ledger it is acting at. This module reads what those handles carry, and
 // derives the public keys the pre-seed path writes into a snapshot, with the
-// ledger that wrote the reference. Importing either ledger loads its WASM, so the modules
+// ledger that wrote the reference. Importing a ledger loads its WASM, so the modules
 // the extension UI bundles must not import this one.
 
 import * as Rx from 'rxjs';
 import * as ledgerV8 from '@midnightntwrk/wallet-sdk/ledger/v8';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
+import * as ledgerV10 from '@midnightntwrk/wallet-sdk/ledger/v10';
 import {ProtocolVersion, WalletTransaction, type AnyTx, type FinalizedTx} from '@midnightntwrk/wallet-sdk';
 import {DefaultForkSchedule, type WalletFacade, type WalletKind} from '@midnightntwrk/wallet-sdk/facade';
 import {createKeystore as createV1Keystore, PublicKey as V1PublicKey} from '@midnightntwrk/wallet-sdk/unshielded/v1';
@@ -20,13 +21,16 @@ import {createKeystore, PublicKey} from '@midnightntwrk/wallet-sdk/unshielded';
 
 export type {AnyTx, FinalizedTx};
 
-/** Where this chain hands over to ledger-v9. Moth uses the facade's preset, so the
- *  routing here and the wallets' own hand-over read the same number. */
+/** Where this chain hands over to ledger-v9 and ledger-v10. Moth uses the facade's preset,
+ *  so the routing here and the wallets' own hand-over read the same numbers. */
 export const forks = DefaultForkSchedule;
 
-/** True from the v9 fork on: the version's bytes follow ledger-v9's rules. */
-export function isLedgerV9(version: ProtocolVersion.ProtocolVersion): boolean {
-  return version >= forks.v9;
+/** Which ledger version reads a chain at `version`. */
+export type LedgerVersion = 'v8' | 'v9' | 'v10';
+
+/** The ledger whose rules the version's bytes follow. */
+export function ledgerVersionAt(version: ProtocolVersion.ProtocolVersion): LedgerVersion {
+  return version >= forks.v10 ? 'v10' : version >= forks.v9 ? 'v9' : 'v8';
 }
 
 /** The protocol version the facade's wallets are acting at right now. */
@@ -34,9 +38,6 @@ export async function activeProtocolVersion(facade: WalletFacade): Promise<Proto
   const state = await Rx.firstValueFrom(facade.state());
   return state.activeProtocolVersion;
 }
-
-/** Which ledger version reads a chain at `version`. */
-export type LedgerVersion = 'v8' | 'v9';
 
 /**
  * Where the wallets stand on the protocol version line, as the SDK reports it.
@@ -67,7 +68,7 @@ export async function protocolStatus(facade: WalletFacade): Promise<ProtocolStat
   const protocol = state.protocol;
   return {
     version: state.activeProtocolVersion,
-    ledger: isLedgerV9(state.activeProtocolVersion) ? 'v9' : 'v8',
+    ledger: ledgerVersionAt(state.activeProtocolVersion),
     phase:
       protocol._tag === 'Settled'
         ? {kind: 'settled'}
@@ -83,11 +84,11 @@ const MARKERS = {
 } as const;
 
 /**
- * Which ledger reads `bytes` as a transaction at `stage`, if either does.
+ * Which ledger reads `bytes` as a transaction at `stage`, if any does.
  *
  * For diagnostics only: the facade's adoptTransaction is what reads bytes for
- * use. It refuses junk and a transaction built across the fork with the same
- * WireFormatError, and asking both ledgers is what tells the two apart.
+ * use. It refuses junk and a transaction built across a fork with the same
+ * WireFormatError, and asking every ledger is what tells the two apart.
  */
 export function ledgerReading(bytes: Uint8Array, stage: WalletTransaction.Stage): LedgerVersion | undefined {
   const [s, p, b] = MARKERS[stage];
@@ -101,6 +102,7 @@ export function ledgerReading(bytes: Uint8Array, stage: WalletTransaction.Stage)
   };
   if (reads(() => ledgerV8.Transaction.deserialize(s as never, p as never, b as never, bytes))) return 'v8';
   if (reads(() => ledgerV9.Transaction.deserialize(s as never, p as never, b as never, bytes))) return 'v9';
+  if (reads(() => ledgerV10.Transaction.deserialize(s as never, p as never, b as never, bytes))) return 'v10';
   return undefined;
 }
 
@@ -134,9 +136,11 @@ export function initialDustParameters(version: ProtocolVersion.ProtocolVersion):
   generationDecayRate: bigint;
   timeToCapSeconds: bigint;
 } {
-  const parameters = isLedgerV9(version)
-    ? ledgerV9.LedgerParameters.initialParameters().dust
-    : ledgerV8.LedgerParameters.initialParameters().dust;
+  const parameters = {
+    v8: () => ledgerV8.LedgerParameters.initialParameters().dust,
+    v9: () => ledgerV9.LedgerParameters.initialParameters().dust,
+    v10: () => ledgerV10.LedgerParameters.initialParameters().dust,
+  }[ledgerVersionAt(version)]();
   return {
     nightDustRatio: parameters.nightDustRatio,
     generationDecayRate: parameters.generationDecayRate,
@@ -149,7 +153,11 @@ export function shieldedPublicKeysAt(
   version: ProtocolVersion.ProtocolVersion,
   seed: Uint8Array,
 ): {coinPublicKey: string; encryptionPublicKey: string} {
-  const keys = isLedgerV9(version) ? ledgerV9.ZswapSecretKeys.fromSeed(seed) : ledgerV8.ZswapSecretKeys.fromSeed(seed);
+  const keys = {
+    v8: () => ledgerV8.ZswapSecretKeys.fromSeed(seed),
+    v9: () => ledgerV9.ZswapSecretKeys.fromSeed(seed),
+    v10: () => ledgerV10.ZswapSecretKeys.fromSeed(seed),
+  }[ledgerVersionAt(version)]();
   try {
     return {coinPublicKey: String(keys.coinPublicKey), encryptionPublicKey: String(keys.encryptionPublicKey)};
   } finally {
@@ -159,7 +167,11 @@ export function shieldedPublicKeysAt(
 
 /** The DUST public key as the ledger at `version` encodes it, as a decimal string (snapshots store the bigint that way). */
 export function dustPublicKeyAt(version: ProtocolVersion.ProtocolVersion, seed: Uint8Array): string {
-  const key = isLedgerV9(version) ? ledgerV9.DustSecretKey.fromSeed(seed) : ledgerV8.DustSecretKey.fromSeed(seed);
+  const key = {
+    v8: () => ledgerV8.DustSecretKey.fromSeed(seed),
+    v9: () => ledgerV9.DustSecretKey.fromSeed(seed),
+    v10: () => ledgerV10.DustSecretKey.fromSeed(seed),
+  }[ledgerVersionAt(version)]();
   try {
     return key.publicKey.toString();
   } finally {
@@ -168,17 +180,17 @@ export function dustPublicKeyAt(version: ProtocolVersion.ProtocolVersion, seed: 
 }
 
 /**
- * The unshielded public-key bundle a snapshot at `version` stores. Below the fork
- * the key is a plain hex string; from it, a `{tag, value}` object. The two wallet
- * variants read only their own shape, so a pre-seeded snapshot must match the
- * reference it was copied from.
+ * The unshielded public-key bundle a snapshot at `version` stores. Below `forks.v9`
+ * the key is a plain hex string; from it, a `{tag, value}` object, which ledger-v10
+ * keeps. Each wallet variant reads only its own shape, so a pre-seeded snapshot must
+ * match the reference it was copied from.
  */
 export function unshieldedPublicKeyAt(
   version: ProtocolVersion.ProtocolVersion,
   secret: Uint8Array,
   networkId: string,
 ): {publicKey: unknown; addressHex: string; address: string} {
-  return isLedgerV9(version)
+  return ledgerVersionAt(version) !== 'v8'
     ? PublicKey.fromKeyStore(createKeystore({kind: 'schnorr', secret}, networkId))
     : V1PublicKey.fromKeyStore(createV1Keystore(secret, networkId));
 }

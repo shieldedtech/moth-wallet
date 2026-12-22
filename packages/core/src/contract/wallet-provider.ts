@@ -1,7 +1,7 @@
 // The midnight-js wallet and midnight providers over a moth WalletFacade.
 //
-// midnight-js 5 hands transactions over as era-tagged handles. The facade reads their
-// bytes with the ledger it is acting at, so one handler serves both eras and refuses a
+// midnight-js hands transactions over as era-tagged handles. The facade reads their
+// bytes with the ledger it is acting at, so one handler serves every era and refuses a
 // handle from an era the chain has left.
 
 import * as Rx from 'rxjs';
@@ -12,7 +12,7 @@ import type {
   createWalletProviderFromHandlers,
   MidnightProvider,
   WalletProvider,
-} from '@midnight-ntwrk/midnight-js/types';
+} from '@midnightntwrk/midnight-js/types';
 import {TimeoutError, WalletError} from '../types/errors.js';
 import {deriveWalletKeys, proveRecipe, type WalletKeys} from '../sync/operations.js';
 
@@ -129,8 +129,8 @@ export function unshieldedSecretOf(
 
 /**
  * The wallet provider, which balances and signs a contract transaction through
- * the facade, and the midnight provider, which submits it, each serving both
- * ledger eras.
+ * the facade, and the midnight provider, which submits it, each serving every
+ * ledger era.
  */
 export function makeContractWalletProviders(options: ContractWalletProviderOptions): {
   walletProvider: WalletProvider;
@@ -182,9 +182,10 @@ export function makeContractWalletProviders(options: ContractWalletProviderOptio
     walletProvider: factories.createWalletProviderFromHandlers({
       v8: balance,
       v9: balance,
+      v10: balance,
       getCoinPublicKey: () => coinPublicKey,
       getEncryptionPublicKey: () => encryptionPublicKey,
     }),
-    midnightProvider: factories.createMidnightProviderFromHandlers({v8: submit, v9: submit}),
+    midnightProvider: factories.createMidnightProviderFromHandlers({v8: submit, v9: submit, v10: submit}),
   };
 }

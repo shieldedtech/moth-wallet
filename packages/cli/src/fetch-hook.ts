@@ -14,8 +14,8 @@ export const FETCH_SHIM_URL = new URL('./fetch-shim.js', import.meta.url).href;
 export const PROOF_FETCH_SHIM_URL = new URL('./proof-fetch-shim.js', import.meta.url).href;
 
 const SHIMS: ReadonlyArray<readonly [client: string, shim: string]> = [
-  ['/@midnight-ntwrk/midnight-js-indexer-public-data-provider/', FETCH_SHIM_URL],
-  ['/@midnight-ntwrk/midnight-js-http-client-proof-provider/', PROOF_FETCH_SHIM_URL],
+  ['/@midnightntwrk/midnight-js-indexer-public-data-provider/', FETCH_SHIM_URL],
+  ['/@midnightntwrk/midnight-js-http-client-proof-provider/', PROOF_FETCH_SHIM_URL],
 ];
 
 registerHooks({

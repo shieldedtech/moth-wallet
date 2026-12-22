@@ -33,7 +33,7 @@ describe('the cross-fetch hook', () => {
   beforeAll(() => {
     if (!existsSync(join(DIST, 'fetch-hook.js'))) throw new Error('run `yarn build` in packages/cli first');
     // A module at each client's path, importing cross-fetch as the client does.
-    const modules = join(mkdtempSync(join(tmpdir(), 'moth-fetch-hook-')), 'node_modules', '@midnight-ntwrk');
+    const modules = join(mkdtempSync(join(tmpdir(), 'moth-fetch-hook-')), 'node_modules', '@midnightntwrk');
     for (const [client, pkg] of [
       ['indexer', 'midnight-js-indexer-public-data-provider'],
       ['proof', 'midnight-js-http-client-proof-provider'],
