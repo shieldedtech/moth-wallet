@@ -10,7 +10,12 @@ import { accountLabel } from '../../lib/ui/format';
 import { nativeAssetLabelsForNetwork } from '../../lib/ui/token-labels';
 import { contractActionRows, txSummaryRows } from '../../lib/ui/tx-summary-view';
 import type { PendingApproval } from '../../lib/background/approvals';
-import type { BalanceApprovalPayload, TransferApprovalPayload } from '../../lib/background/connector-handlers';
+import type {
+  AddNetworkApprovalPayload,
+  BalanceApprovalPayload,
+  ConnectApprovalPayload,
+  TransferApprovalPayload,
+} from '../../lib/background/connector-handlers';
 import type { CardanoSignApprovalPayload } from '../../lib/messaging/protocol';
 import type { CardanoTxSummary } from '@shieldedtech/moth-wallet/cardano/cip30';
 import { Button } from '../ui/button';
@@ -54,6 +59,7 @@ export function Approval({
 }) {
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [missing, setMissing] = useState(false);
+  const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const { names: tokenNames } = useTokenNames();
   const shownName = walletName ? accountLabel(walletName, walletLabel) : null;
 
@@ -64,10 +70,15 @@ export function Approval({
     let stale = false;
     setApproval(null);
     setMissing(false);
+    setSelectedChoice(null);
     void sendMessage('approvalGet', { id: approvalId }).then(({ approval }) => {
       if (stale) return;
       setApproval(approval);
       setMissing(!approval);
+      if (approval?.kind === 'connect') {
+        const choices = (approval.payload as ConnectApprovalPayload | undefined)?.choices;
+        if (choices && choices.length > 0) setSelectedChoice(choices[0]!.key);
+      }
     });
     return () => {
       stale = true;
@@ -76,7 +87,11 @@ export function Approval({
 
   const decide = async (approved: boolean) => {
     if (!approval) return;
-    await sendMessage('approvalResolve', { id: approval.id, approved });
+    await sendMessage('approvalResolve', {
+      id: approval.id,
+      approved,
+      ...(approved && selectedChoice ? { choice: selectedChoice } : {}),
+    });
     onResolved();
   };
 
@@ -91,29 +106,36 @@ export function Approval({
 
   const host = originHost(approval.origin);
   const labels = nativeAssetLabelsForNetwork(network);
+  const connectPayload = approval.kind === 'connect' ? (approval.payload as ConnectApprovalPayload) : null;
+  const requiresUnlock = locked && approval.kind !== 'addNetwork';
+  const choiceMissing = Boolean(connectPayload?.choices?.length && !selectedChoice);
 
   return (
     <PanelScreen
       cta={
-        locked ? undefined : (
+        requiresUnlock ? undefined : (
           <>
             <Button variant="outline" size="lg" onClick={() => void decide(false)}>
-              {approval.kind === 'connect' ? t('common_cancel') : t('approval_reject')}
+              {approval.kind === 'connect' || approval.kind === 'addNetwork' ? t('common_cancel') : t('approval_reject')}
             </Button>
-            <Button size="lg" onClick={() => void decide(true)}>
+            <Button size="lg" disabled={choiceMissing} onClick={() => void decide(true)}>
               {approval.kind === 'connect'
                 ? t('approval_connect')
-                : approval.kind === 'signData'
-                  ? t('approval_sign')
-                  : approval.kind === 'deriveAppSecret' || approval.kind === 'shieldedCoins'
-                    ? t('approval_allow')
-                    : t('approval_approve')}
+                : approval.kind === 'addNetwork'
+                  ? t('approval_addNetwork')
+                  : approval.kind === 'signData'
+                    ? t('approval_sign')
+                    : approval.kind === 'deriveAppSecret' || approval.kind === 'shieldedCoins'
+                      ? t('approval_allow')
+                      : t('approval_approve')}
             </Button>
           </>
         )
       }
     >
-      {approval.kind === 'connect' ? (
+      {approval.kind === 'addNetwork' ? (
+        <AddNetworkApproval host={host} origin={approval.origin} payload={approval.payload as AddNetworkApprovalPayload} />
+      ) : approval.kind === 'connect' ? (
         <>
           <SitePair origin={approval.origin} />
           <div className="text-center">
@@ -126,6 +148,62 @@ export function Approval({
               <Badge>{t('approval_firstTimeConnecting')}</Badge>
             </div>
           </div>
+          {connectPayload?.switchFrom && (
+            <NoteCard icon={TriangleAlert}>
+              {connectPayload.choices?.length
+                ? t('approval_connectSwitchChooseNotice', [connectPayload.switchFrom])
+                : t('approval_connectSwitchNotice', [
+                    connectPayload.switchFrom,
+                    connectPayload.profileName ?? connectPayload.networkId,
+                  ])}
+            </NoteCard>
+          )}
+          {connectPayload?.choices && connectPayload.choices.length > 0 ? (
+            <div className="flex flex-col gap-2" role="radiogroup" aria-label={t('approval_connectChooseNetwork')}>
+              {connectPayload.choices.map((choice) => {
+                const active = selectedChoice === choice.key;
+                return (
+                  <button
+                    key={choice.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setSelectedChoice(choice.key)}
+                    className={`flex cursor-pointer flex-col gap-1 rounded-[14px] border-[1.5px] p-3 text-left ${
+                      active ? 'border-secondary bg-accent' : 'border-border bg-card'
+                    }`}
+                  >
+                    <span className="text-sm font-bold">{choice.name}</span>
+                    <span className="break-all font-mono text-[11.5px] text-muted-foreground">
+                      {choice.submissionUrl}
+                    </span>
+                    <span className="break-all font-mono text-[11px] text-muted-foreground">
+                      {choice.indexerHttp}
+                    </span>
+                    <span className="break-all font-mono text-[11px] text-muted-foreground">
+                      {choice.indexerWs}
+                    </span>
+                    {choice.genesisHash && (
+                      <span className="break-all font-mono text-[11px] text-muted-foreground">
+                        {choice.genesisHash}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            connectPayload?.profileName && (
+              <DetailCard
+                rows={[
+                  { label: t('approval_connectTargetLabel'), value: connectPayload.profileName },
+                  ...(connectPayload.submissionUrl
+                    ? [{ label: t('approval_submissionLabel'), value: connectPayload.submissionUrl }]
+                    : []),
+                ]}
+              />
+            )
+          )}
           <PermissionList
             can={CONNECT_CAN.map((key) => t(key))}
             cant={CONNECT_CANT.map((key) => t(key))}
@@ -282,8 +360,49 @@ export function Approval({
         </>
       )}
 
-      {locked && <ApprovalUnlock walletName={walletName} onUnlocked={onUnlocked} />}
+      {requiresUnlock && <ApprovalUnlock walletName={walletName} onUnlocked={onUnlocked} />}
     </PanelScreen>
+  );
+}
+
+function AddNetworkApproval({
+  host,
+  origin,
+  payload,
+}: {
+  host: string;
+  origin: string;
+  payload: AddNetworkApprovalPayload;
+}) {
+  const transportLabel =
+    payload.transport === 'http' ? t('approval_transportHttp') : t('approval_transportNode');
+  return (
+    <>
+      <SiteChip origin={origin} />
+      <div className="text-center">
+        <h1 className="m-0 font-display text-[26px] font-extrabold leading-tight">
+          {t('approval_addNetworkTitle')}
+        </h1>
+        <p className="m-0 pt-1.5 text-[13.5px] text-muted-foreground">
+          {t('approval_addNetworkSubtitle', [host])}
+        </p>
+      </div>
+      <DetailCard
+        rows={[
+          { label: t('approval_networkNameLabel'), value: payload.name },
+          { label: t('approval_networkIdLabel'), value: payload.networkId },
+          { label: t('approval_indexerHttpLabel'), value: payload.indexerHttp },
+          { label: t('approval_indexerWsLabel'), value: payload.indexerWs },
+          { label: t('approval_submissionLabel'), value: `${transportLabel}: ${payload.submissionUrl}` },
+          {
+            label: t('approval_dustLabel'),
+            value: payload.dust ? t('approval_dustEnabled') : t('approval_dustDisabled'),
+          },
+          { label: t('approval_genesisHashLabel'), value: payload.genesisHash },
+        ]}
+      />
+      <NoteCard icon={Moon}>{t('approval_addNetworkNote')}</NoteCard>
+    </>
   );
 }
 

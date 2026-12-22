@@ -11,7 +11,7 @@ import type {
 } from '@midnightntwrk/dapp-connector-api';
 import { encodeBigintJson, decodeBigintJson } from '../lib/messaging/bigint-json';
 import { createProvingProxy } from '../lib/connector/proving-proxy';
-import { createPageClient, type PageClient } from '../lib/messaging/page-transport';
+import { createPageClient, isPageEvent, type PageClient } from '../lib/messaging/page-transport';
 import { connectorError, type SerializedConnectorError } from '../lib/connector/errors';
 import {
   WALLET_ID,
@@ -19,6 +19,7 @@ import {
   WALLET_NAME,
   WALLET_ICON,
   API_VERSION,
+  NETWORK_MANAGEMENT_VERSION,
   IMPLEMENTED_METHODS,
   NOT_IMPLEMENTED_METHODS,
   EXTENSION_METHODS,
@@ -121,16 +122,56 @@ export default defineUnlistedScript(() => {
   // own request ids and ignores anything it did not send.
   const cardanoClient = createPageClient(window, listen, cip30PageError);
 
-  const initialApi: InitialAPI = Object.freeze({
+  const networkListeners = new Set<() => void>();
+  listen((event) => {
+    if (!isPageEvent(event.data) || event.data.event !== 'networkChange') return;
+    for (const notify of [...networkListeners]) {
+      try {
+        notify();
+      } catch (err) {
+        if (typeof reportError === 'function') reportError(err);
+      }
+    }
+  });
+
+  const initialApi = Object.freeze({
     rdns: WALLET_RDNS,
     name: WALLET_NAME,
     icon: WALLET_ICON,
     apiVersion: API_VERSION,
-    async connect(networkId: string): Promise<ConnectedAPI> {
-      await client.request('connect', encodeBigintJson([networkId]));
-      return buildConnectedApi(client);
+    networkManagementVersion: NETWORK_MANAGEMENT_VERSION,
+    async addNetwork(definition: unknown): Promise<{ status: 'added' | 'exists'; profileId: string }> {
+      return decodeBigintJson(await client.request('addNetwork', encodeBigintJson([definition])));
     },
-  });
+    async connect(networkId?: string | null, options?: unknown): Promise<ConnectedAPI> {
+      const args =
+        arguments.length === 0 ? [] : arguments.length === 1 ? [networkId] : [networkId, options];
+      const result = decodeBigintJson<{ connectionId?: string } | boolean>(
+        await client.request('connect', encodeBigintJson(args)),
+      );
+      const connectionId = typeof result === 'object' && result !== null ? result.connectionId : undefined;
+      const boundClient: PageClient =
+        connectionId === undefined
+          ? client
+          : {
+              request: (method, paramsJson, timeoutMs) =>
+                client.request(method, paramsJson, timeoutMs, connectionId),
+            };
+      return buildConnectedApi(boundClient);
+    },
+    onNetworkChange(listener: unknown): () => void {
+      if (typeof listener !== 'function') {
+        throw connectorError('InvalidRequest', 'onNetworkChange requires a listener function');
+      }
+      const entry = () => {
+        (listener as () => void)();
+      };
+      networkListeners.add(entry);
+      return () => {
+        networkListeners.delete(entry);
+      };
+    },
+  }) as InitialAPI;
 
   const cardanoApi = Object.freeze({
     apiVersion: '0.1.0',

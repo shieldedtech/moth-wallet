@@ -163,6 +163,7 @@ vi.mock('../lib/background/offscreen-client', () => ({
 }));
 vi.mock('../lib/background/approvals', () => ({
   requestApproval: vi.fn(async () => true),
+  requestApprovalDecision: vi.fn(async () => ({ approved: true })),
   prepareApprovalPanel: vi.fn(async () => true),
   getApproval: vi.fn(),
   getPendingApproval: vi.fn(),
@@ -171,11 +172,19 @@ vi.mock('../lib/background/approvals', () => ({
   requesterKey: vi.fn(() => undefined),
   trackRequester: vi.fn(() => () => {}),
 }));
-vi.mock('../lib/background/sync-service', () => ({ beginOp: vi.fn(), endOp: vi.fn() }));
+vi.mock('../lib/background/sync-service', () => ({
+  beginOp: vi.fn(),
+  endOp: vi.fn(),
+  beginTxOp: vi.fn(),
+  endTxOp: vi.fn(),
+  withTxOp: <T>(run: () => Promise<T>) => run(),
+  hasTxOpsInFlight: vi.fn(() => false),
+}));
 
 import { registerConnectorHandlers } from '../lib/background/connector-handlers';
 import { grant } from '../lib/background/permissions';
 import { saveSession, type Session } from '../lib/background/session';
+import { updateSettings } from '../lib/background/settings';
 import { encodeBigintJson } from '../lib/messaging/bigint-json';
 
 const ORIGIN = 'https://dapp.example';
@@ -209,6 +218,7 @@ describe('the reason a dApp receives', () => {
       maintenanceUpdates: 0,
     });
     registerConnectorHandlers();
+    await updateSettings({ network: 'devnet' });
     await grant(ORIGIN, 'devnet');
     await saveSession(SESSION);
   });
@@ -357,6 +367,7 @@ describe('the code a dApp receives', () => {
     txSummary.mockReset();
     txSummary.mockResolvedValue({ spends: [], receives: [], contractActions: 0 });
     registerConnectorHandlers();
+    await updateSettings({ network: 'devnet' });
     await grant(ORIGIN, 'devnet');
     await saveSession(SESSION);
   });

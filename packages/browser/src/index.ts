@@ -13,6 +13,7 @@ export type {
   NetworkConfig,
   NetworkEndpoints,
   ProverConfig,
+  SubmissionTransport,
   TransactionResult,
 } from '@shieldedtech/moth-wallet/types/index';
 export type { StorageAdapter } from '@shieldedtech/moth-wallet/storage/adapter';
@@ -59,6 +60,9 @@ export {
   canonicalNetworkId,
   DEFAULT_NETWORKS,
   SUPPORTED_NETWORKS,
+  networkStorageKey,
+  networkIndexerWsUrl,
+  isValidNetworkId,
   serverProver,
   resolveProverConfig,
   isProverConfig,

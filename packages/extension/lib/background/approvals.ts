@@ -13,7 +13,15 @@ import { beginOp, endOp, hasVisiblePanel, hasOpsInFlight, broadcastApproval } fr
 
 export interface PendingApproval {
   id: string;
-  kind: 'connect' | 'transfer' | 'signData' | 'deriveAppSecret' | 'shieldedCoins' | 'balance' | 'cardanoSign';
+  kind:
+    | 'connect'
+    | 'addNetwork'
+    | 'transfer'
+    | 'signData'
+    | 'deriveAppSecret'
+    | 'shieldedCoins'
+    | 'balance'
+    | 'cardanoSign';
   origin: string;
   /** kind-specific display data (amounts as strings) */
   payload: unknown;
@@ -22,11 +30,17 @@ export interface PendingApproval {
   requester?: string;
 }
 
+export interface ApprovalDecision {
+  approved: boolean;
+  /** Selected option key when the prompt offered choices (e.g. multi-profile connect). */
+  choice?: string;
+}
+
 const APPROVAL_PREFIX = 'approval.';
 
 const resolvers = new Map<
   string,
-  { resolve: (approved: boolean) => void; windowId?: number; requester?: string }
+  { resolve: (decision: ApprovalDecision) => void; windowId?: number; requester?: string }
 >();
 let activeApprovalId: string | null = null;
 
@@ -88,16 +102,16 @@ async function openApprovalWindow(id: string): Promise<number | undefined> {
   return approvalWindow?.id;
 }
 
-export async function requestApproval(
+export async function requestApprovalDecision(
   kind: PendingApproval['kind'],
   origin: string,
   payload: unknown,
   senderTabId?: number,
   preparedPanel?: Promise<boolean>,
   requester?: string,
-): Promise<boolean> {
+): Promise<ApprovalDecision> {
   // The page can go away during the caller's own awaits, before this prompt exists to be dropped.
-  if (requester !== undefined && goneRequesters.has(requester)) return false;
+  if (requester !== undefined && goneRequesters.has(requester)) return { approved: false };
 
   const id = crypto.randomUUID();
   const approval: PendingApproval = { id, kind, origin, payload, createdAt: Date.now(), requester };
@@ -118,13 +132,13 @@ export async function requestApproval(
     const heldOp = hasOpsInFlight();
     // The op resumes inside the resolver: an auto-lock tick sees the open prompt or the resumed op.
     let decided = false;
-    const decision = new Promise<boolean>((resolve) => {
+    const decision = new Promise<ApprovalDecision>((resolve) => {
       resolvers.set(id, {
-        resolve: (approved) => {
+        resolve: (result) => {
           if (decided) return;
           decided = true;
           if (heldOp) beginOp();
-          resolve(approved);
+          resolve(result);
         },
         windowId,
         requester,
@@ -153,13 +167,24 @@ export async function requestApproval(
   }
 }
 
-export function resolveApproval(id: string, approved: boolean): void {
-  resolvers.get(id)?.resolve(approved);
+export async function requestApproval(
+  kind: PendingApproval['kind'],
+  origin: string,
+  payload: unknown,
+  senderTabId?: number,
+  preparedPanel?: Promise<boolean>,
+  requester?: string,
+): Promise<boolean> {
+  return (await requestApprovalDecision(kind, origin, payload, senderTabId, preparedPanel, requester)).approved;
+}
+
+export function resolveApproval(id: string, approved: boolean, choice?: string): void {
+  resolvers.get(id)?.resolve({ approved, ...(choice !== undefined ? { choice } : {}) });
 }
 
 /** Reject every pending approval — used when auto-lock locks the wallet. */
 export function rejectPendingApprovals(): void {
-  for (const [, entry] of resolvers) entry.resolve(false);
+  for (const [, entry] of resolvers) entry.resolve({ approved: false });
 }
 
 /** True while a dApp approval is awaiting a decision. The approval surface may
@@ -186,7 +211,7 @@ export function requesterKey(
 export function rejectApprovalsFrom(requester: string): void {
   if (requestsInFlight.has(requester)) goneRequesters.add(requester);
   for (const [, entry] of resolvers) {
-    if (entry.requester === requester) entry.resolve(false);
+    if (entry.requester === requester) entry.resolve({ approved: false });
   }
 }
 
@@ -224,7 +249,7 @@ export function watchRequester(port: Browser.runtime.Port): void {
 export function watchApprovalWindows(): void {
   browser.windows.onRemoved.addListener((windowId) => {
     for (const [, entry] of resolvers) {
-      if (entry.windowId === windowId) entry.resolve(false);
+      if (entry.windowId === windowId) entry.resolve({ approved: false });
     }
   });
 }

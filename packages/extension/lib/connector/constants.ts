@@ -3,6 +3,8 @@ export const WALLET_RDNS = 'io.shielded.moth';
 export const WALLET_NAME = 'Moth Wallet';
 /** Version of the @midnightntwrk/dapp-connector-api standard implemented. */
 export const API_VERSION = '4.1.0';
+/** MIP-0042 wallet network management extension marker. */
+export const NETWORK_MANAGEMENT_VERSION = 1 as const;
 
 /** The ledger's own circuits (`midnight/zswap/...`, `midnight/dust/...`), whose keys the wallet holds. */
 export function isProtocolKeyLocation(keyLocation: string): boolean {
@@ -76,6 +78,7 @@ export const PROVING_PROVIDER_METHODS = [
 
 export type ConnectorMethod =
   | 'connect'
+  | 'addNetwork'
   | (typeof IMPLEMENTED_METHODS)[number]
   | (typeof NOT_IMPLEMENTED_METHODS)[number]
   | (typeof EXTENSION_METHODS)[number]

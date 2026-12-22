@@ -1,12 +1,15 @@
 // Types
 export * from './types/index.js';
-export type { NetworkConfig, NetworkEndpoints, ProverConfig } from './types/network.js';
+export type { NetworkConfig, NetworkEndpoints, ProverConfig, SubmissionTransport } from './types/network.js';
 export {
   canonicalNetworkId,
   DEFAULT_NETWORKS,
   SUPPORTED_NETWORKS,
   validateNetworkUrl,
   validateNetworkConfig,
+  networkStorageKey,
+  networkIndexerWsUrl,
+  isValidNetworkId,
   serverProver,
   resolveProverConfig,
   isProverConfig,
@@ -55,6 +58,11 @@ export { mothHome, MOTH_HOME_ENV } from './storage/home.js';
 // Network
 export { JsonRpcNodeClient, type NodeClient } from './network/node-client.js';
 export { IndexerClient } from './network/indexer-client.js';
+export {
+  classifyHttpSubmissionResponse,
+  makeHttpSubmissionService,
+  type HttpSubmissionOutcome,
+} from './network/http-submission.js';
 export type { Block, ContractAction, DustGenerationStatus, TransactionInfo } from './network/indexer-client.js';
 
 // Proof

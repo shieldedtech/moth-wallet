@@ -5,6 +5,7 @@
 
 import { browser, type Browser } from 'wxt/browser';
 import type { NetworkConfig } from '@shieldedtech/moth-browser';
+import { networkStorageKey } from '@shieldedtech/moth-wallet/types/network';
 import { deserializeBalances, type PanelReport, type PortEvent } from '../messaging/protocol';
 import type { TxStage } from '@shieldedtech/moth-browser';
 import { syncHoldsAutoLock } from './auto-lock';
@@ -40,6 +41,9 @@ let currentNetwork: NetworkConfig | null = null;
 let pendingStart: Promise<void> | null = null;
 // Operations (panel sends, dApp connector builds/submits) currently in flight.
 let opsInFlight = 0;
+// Sensitive wallet work (building, proving, submitting, signing) that must not
+// be interrupted by a dApp-initiated network switch (MIP-0042).
+let txOpsInFlight = 0;
 // Panel reads currently in flight. They keep the document up like an op, but never
 // defer the auto-lock: a read that hangs on an unreachable node must not hold the seed.
 let readsInFlight = 0;
@@ -121,7 +125,7 @@ export async function clearSnapshot(): Promise<void> {
 
 /** Start (or resume) sync for the unlocked wallet in the offscreen document. */
 export async function startSync(session: Session, network: NetworkConfig): Promise<void> {
-  const key = `${network.id}/${session.walletName}`;
+  const key = `${networkStorageKey(network)}/${session.walletName}`;
   if (currentKey === key && currentNetwork !== null && sameEndpoints(currentNetwork, network)) {
     if (pendingStart !== null) await pendingStart;
     return;
@@ -313,6 +317,29 @@ export function hasVisiblePanel(): boolean {
 /** Whether a transaction op is running, not counting ops waiting on an approval. */
 export function hasOpsInFlight(): boolean {
   return opsInFlight > 0;
+}
+
+export function beginTxOp(): void {
+  txOpsInFlight++;
+}
+
+export function endTxOp(): void {
+  txOpsInFlight = Math.max(0, txOpsInFlight - 1);
+}
+
+/** Bracket a sensitive operation (build/prove/submit/sign) that blocks concurrent network switches. */
+export async function withTxOp<T>(run: () => Promise<T>): Promise<T> {
+  beginTxOp();
+  try {
+    return await run();
+  } finally {
+    endTxOp();
+  }
+}
+
+/** Whether the wallet is building, proving, submitting, or signing a transaction. */
+export function hasTxOpsInFlight(): boolean {
+  return txOpsInFlight > 0;
 }
 
 /** Whether a sync the user is watching defers an expired auto-lock right now. Bounded:

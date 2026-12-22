@@ -34,6 +34,7 @@ vi.mock('../lib/background/sync-service', () => ({
   getSnapshot: vi.fn(),
   beginOp: vi.fn(),
   endOp: vi.fn(),
+  withTxOp: <T>(run: () => Promise<T>) => run(),
   hasOpenPorts: vi.fn(() => true),
   getSetupTabIds: vi.fn(() => []),
   teardown: vi.fn(),

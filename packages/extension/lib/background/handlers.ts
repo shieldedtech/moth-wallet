@@ -15,6 +15,21 @@ import {
 } from '@shieldedtech/moth-wallet/types/network';
 import { onMessage, type NetworkEndpoints, type SessionStatus } from '../messaging/protocol';
 import { endpointOverridesFor, getSettings, updateSettings, getNetworkConfig, parseNodeAuthHeader } from './settings';
+import {
+  builtInProfile,
+  getActiveCustomProfileKey,
+  getActiveProfile,
+  getCustomProfile,
+  invalidateProfileIds,
+  listCustomProfiles,
+  probeGenesisHash,
+  profileToNetworkConfig,
+  removeCustomProfile,
+  setActiveCustomProfileKey,
+  type NetworkProfile,
+} from './network-profiles';
+import { invalidateAndNotifyNetworkChange } from './connector-sessions';
+import { revokeProfile } from './permissions';
 import { resolveName } from './name-resolve';
 import { saveSession, getSession, clearSession, type Session } from './session';
 import { getTokenNames, setTokenName } from './token-names';
@@ -48,6 +63,7 @@ import {
   getSnapshot,
   beginOp,
   endOp,
+  withTxOp,
   beginRead,
   endRead,
   hasOpenPorts,
@@ -154,6 +170,102 @@ export async function enforceAutoLock(): Promise<void> {
 }
 
 /**
+ * Switch the unlocked account to any saved profile (built-in or MIP-0042 custom).
+ * Prepares wallet metadata before persisting settings so concurrent readers never
+ * observe an uncommitted switch. On an actual profile change, invalidates
+ * departed-profile handles and notifies eligible documents.
+ */
+export async function switchToProfile(target: NetworkProfile): Promise<SessionStatus> {
+  const session = await getSession();
+  if (!session) throw new Error('Wallet is locked');
+
+  const departed = await getActiveProfile();
+  const previousConfig = await getNetworkConfig();
+  const nextConfig = profileToNetworkConfig(target);
+  const previousSettings = await getSettings();
+  const previousCustomKey = await getActiveCustomProfileKey();
+
+  await applyNodeAuthHeader(nextConfig.nodeUrl, nextConfig.nodeAuthHeader);
+  await stopSync();
+
+  try {
+    let nextSession = session;
+    const needsAddressUpdate =
+      session.network !== target.networkId || !session.addresses?.nightExternal?.bech32m?.[target.networkId];
+    if (needsAddressUpdate) {
+      const birthday = target.builtIn ? await chainTip(target.networkId) : undefined;
+      const switched = await offscreen.walletSetNetwork({
+        name: session.walletName,
+        fromNetwork: session.network,
+        network: target.networkId,
+        seedHex: session.seedHex,
+        birthday,
+      });
+      nextSession = {
+        ...session,
+        network: target.networkId,
+        address: switched.address,
+        addresses: switched.addresses,
+      };
+    }
+
+    await setActiveCustomProfileKey(target.builtIn ? null : target.key);
+    await updateSettings({
+      network: target.networkId,
+      ...(target.builtIn ? {} : { customEndpoints: null }),
+    });
+    if (nextSession !== session) await saveSession(nextSession);
+
+    await clearSnapshot();
+    void startSync(nextSession, nextConfig).catch(() => {});
+
+    if (departed.key !== target.key) {
+      await invalidateAndNotifyNetworkChange(departed.key);
+    }
+    return statusFromSession(nextSession);
+  } catch (error) {
+    await setActiveCustomProfileKey(previousCustomKey).catch(() => {});
+    await updateSettings({
+      network: previousSettings.network,
+      customEndpoints: previousSettings.customEndpoints,
+    }).catch(() => {});
+    void startSync(session, previousConfig).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Remove a saved custom network profile. If it is currently active, switch off
+ * to a built-in fallback first so connected documents are notified before its
+ * grants are revoked.
+ */
+export async function removeNetworkProfile(key: string) {
+  const existing = await getCustomProfile(key);
+  if (existing) {
+    const activeKey = await getActiveCustomProfileKey();
+    if (activeKey === key) {
+      const settings = await getSettings();
+      const fallback = (SUPPORTED_NETWORKS as readonly string[]).includes(settings.network)
+        ? settings.network
+        : 'preprod';
+      if (await getSession()) {
+        await switchToProfile(builtInProfile(fallback));
+      } else {
+        await setActiveCustomProfileKey(null);
+        await updateSettings({ network: fallback, customEndpoints: null });
+        await invalidateAndNotifyNetworkChange(key);
+      }
+    }
+    await removeCustomProfile(key);
+    await revokeProfile(key);
+  }
+  return {
+    profiles: Object.values(await listCustomProfiles()),
+    activeKey: await getActiveCustomProfileKey(),
+  };
+}
+
+/**
  * Apply network + endpoint edits to the unlocked account. Network and indexer
  * changes are destructive to local sync state and therefore require explicit
  * approval. Node or prover changes restart the engine against its existing
@@ -172,7 +284,9 @@ export async function saveNetworkConfig(data: {
   const session = await getSession();
   if (!session) throw new Error('Wallet is locked');
 
-  const previousConfig = await getNetworkConfig(session.network);
+  const departed = await getActiveProfile();
+  const previousCustomKey = await getActiveCustomProfileKey();
+  const previousConfig = previousCustomKey ? await getNetworkConfig() : await getNetworkConfig(session.network);
   const nextConfig = {
     id: network,
     nodeUrl: data.endpoints.nodeUrl.trim(),
@@ -189,11 +303,12 @@ export async function saveNetworkConfig(data: {
   };
   validateNetworkConfig(nextConfig);
 
+  const profileChanged = departed.key !== network;
   const networkChanged = session.network !== network;
   const indexerChanged = previousConfig.indexerUrl !== nextConfig.indexerUrl;
   const nodeChanged = previousConfig.nodeUrl !== nextConfig.nodeUrl;
   const proverChanged = !proverConfigsEqual(resolveProverConfig(previousConfig), nextConfig.prover);
-  const resyncRequired = networkChanged || indexerChanged;
+  const resyncRequired = profileChanged || networkChanged || indexerChanged;
   const restartRequired = resyncRequired || nodeChanged || proverChanged;
 
   if (resyncRequired && !data.resyncApproved) {
@@ -207,6 +322,7 @@ export async function saveNetworkConfig(data: {
   // Persisted before the engine is touched, and rolled back below if the switch
   // fails: the edit must survive a restart that is slow or never completes.
   const previousSettings = await getSettings();
+  await setActiveCustomProfileKey(null);
   await updateSettings({
     network,
     customEndpoints: endpointOverridesFor(network, data.endpoints),
@@ -234,17 +350,24 @@ export async function saveNetworkConfig(data: {
         address: switched.address,
         addresses: switched.addresses,
       };
-    } else if (indexerChanged) {
+    } else if (indexerChanged && !profileChanged) {
       await offscreen.syncCacheClear({ walletName: session.walletName, networkIds: [network] });
     }
 
     if (networkChanged) await saveSession(nextSession);
     if (resyncRequired) await clearSnapshot();
     if (restartRequired) void startSync(nextSession, nextConfig).catch(() => {});
+    if (profileChanged) {
+      await invalidateAndNotifyNetworkChange(departed.key);
+    }
+    if (indexerChanged || nodeChanged) {
+      await invalidateProfileIds(network);
+    }
     return statusFromSession(nextSession);
   } catch (error) {
     // The account never moved, so the settings describing it must not claim
-    // otherwise. Only the two keys the forward write touched are restored.
+    // otherwise. Only the keys the forward write touched are restored.
+    await setActiveCustomProfileKey(previousCustomKey).catch(() => {});
     await updateSettings({
       network: previousSettings.network,
       customEndpoints: previousSettings.customEndpoints,
@@ -487,6 +610,20 @@ export function registerHandlers(): void {
   });
 
   onMessage('networkConfigSave', ({ data }) => saveNetworkConfig(data));
+  onMessage('networkProfilesList', async () => ({
+    profiles: Object.values(await listCustomProfiles()),
+    activeKey: await getActiveCustomProfileKey(),
+  }));
+  onMessage('networkProfileSelect', async ({ data }) => {
+    const saved = await getCustomProfile(data.key);
+    if (!saved) throw new Error(`Unknown network profile "${data.key}"`);
+    const active = await getActiveProfile();
+    if (active.key !== saved.key && !data.resyncApproved) {
+      throw new Error('Resync confirmation required');
+    }
+    return switchToProfile({ ...saved, builtIn: false, prover: saved.prover ?? { type: 'wasm' } });
+  });
+  onMessage('networkProfileRemove', ({ data }) => removeNetworkProfile(data.key));
   // Locked means no sync session, so there is nothing to ask the offscreen for —
   // and asking would bring the document up for nothing.
   onMessage('networkProtocolGet', async () => ((await getSession()) ? offscreen.protocolStatus() : null));
@@ -513,9 +650,13 @@ export function registerHandlers(): void {
       })
       .catch(() => ({}) as Record<string, string>);
     // Each account lives on its own network: the unlocked account's network
-    // becomes the wallet-wide selection.
+    // becomes the wallet-wide selection. If that departs from the previously
+    // selected profile, clear any custom profile selection and invalidate old handles.
+    const departedProfile = await getActiveProfile();
     if (unlocked.network !== settings.network) {
+      await setActiveCustomProfileKey(null);
       settings = await updateSettings({ network: unlocked.network, customEndpoints: null });
+      await invalidateAndNotifyNetworkChange(departedProfile.key);
     }
     const session: Session = {
       walletName: unlocked.name,
@@ -537,9 +678,16 @@ export function registerHandlers(): void {
     armAutoLock(settings.autoLockMinutes);
     await offscreen.walletSetActive(data.name, settings.network).catch(() => {});
     // A panel already has its port open: start syncing right away.
+    // For saved custom profiles with a pinned first-block hash, verify chain identity first.
     if (hasOpenPorts()) {
       void getNetworkConfig()
-        .then((network) => startSync(session, network))
+        .then(async (network) => {
+          if (network.genesisHash) {
+            const live = await probeGenesisHash(network.indexerUrl, { allowLoopback: settings.developerMode });
+            if (live !== network.genesisHash.toLowerCase()) return;
+          }
+          await startSync(session, network);
+        })
         .catch(() => {});
     }
     // Resume an opted-in reference build. It takes ~an hour and is expected to be
@@ -585,13 +733,15 @@ export function registerHandlers(): void {
     const network = await getNetworkConfig();
     beginOp();
     try {
-      return await withTxTiming('send', () =>
-        offscreen.sendTokens({
-          seedHex: session.seedHex,
-          walletName: session.walletName,
-          network,
-          requests: data.outputs,
-        }),
+      return await withTxOp(() =>
+        withTxTiming('send', () =>
+          offscreen.sendTokens({
+            seedHex: session.seedHex,
+            walletName: session.walletName,
+            network,
+            requests: data.outputs,
+          }),
+        ),
       );
     } finally {
       endOp();
@@ -621,16 +771,18 @@ export function registerHandlers(): void {
     const network = await getNetworkConfig();
     beginOp();
     try {
-      return await withTxTiming(
-        'register',
-        () =>
-          offscreen.registerDust({
-            seedHex: session.seedHex,
-            walletName: session.walletName,
-            network,
-            dustAddress: data?.dustAddress,
-          }),
-        registerTimingLabel,
+      return await withTxOp(() =>
+        withTxTiming(
+          'register',
+          () =>
+            offscreen.registerDust({
+              seedHex: session.seedHex,
+              walletName: session.walletName,
+              network,
+              dustAddress: data?.dustAddress,
+            }),
+          registerTimingLabel,
+        ),
       );
     } finally {
       endOp();
@@ -643,12 +795,14 @@ export function registerHandlers(): void {
     const network = await getNetworkConfig();
     beginOp();
     try {
-      return await withTxTiming('deregister', () =>
-        offscreen.deregisterDust({
-          seedHex: session.seedHex,
-          walletName: session.walletName,
-          network,
-        }),
+      return await withTxOp(() =>
+        withTxTiming('deregister', () =>
+          offscreen.deregisterDust({
+            seedHex: session.seedHex,
+            walletName: session.walletName,
+            network,
+          }),
+        ),
       );
     } finally {
       endOp();

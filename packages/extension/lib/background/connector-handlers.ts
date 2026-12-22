@@ -14,7 +14,12 @@ import type {
   Signature,
 } from '@midnightntwrk/dapp-connector-api';
 import type { WalletBalances } from '@shieldedtech/moth-browser';
-import { resolveProverConfig } from '@shieldedtech/moth-wallet/types/network';
+import {
+  networkIndexerWsUrl,
+  networkStorageKey,
+  resolveProverConfig,
+  type SubmissionTransport,
+} from '@shieldedtech/moth-wallet/types/network';
 import { onMessage, deserializeBalances } from '../messaging/protocol';
 import { encodeBigintJson, decodeBigintJson } from '../messaging/bigint-json';
 import {
@@ -39,16 +44,32 @@ import { getSession, type Session } from './session';
 import { isAllowed, grant, revoke, listAll } from './permissions';
 import {
   requestApproval,
+  requestApprovalDecision,
   prepareApprovalPanel,
   getApproval,
   getPendingApproval,
   resolveApproval,
+  hasPendingApproval,
   requesterKey,
   trackRequester,
 } from './approvals';
-import { beginOp, endOp } from './sync-service';
+import { beginOp, endOp, withTxOp, hasTxOpsInFlight } from './sync-service';
 import { recordActivity } from './auto-lock';
 import { offscreen } from './offscreen-client';
+import { switchToProfile } from './handlers';
+import {
+  findMatchingProfile,
+  getActiveProfile,
+  issueProfileId,
+  listAllProfiles,
+  probeGenesisHash,
+  resolveProfileId,
+  sameEndpointUrl,
+  saveCustomProfileOnce,
+  validateNetworkDefinition,
+  type NetworkProfile,
+} from './network-profiles';
+import { createConnection, getConnection, type DocumentTarget } from './connector-sessions';
 import type { CardanoSignApprovalPayload } from '../messaging/protocol';
 
 // These methods can display an approval. Their panel-open attempt starts at
@@ -113,43 +134,363 @@ function assertKeyMaterial(
   return { zkir, verifierKey, proverKey: assertBytes(material.proverKey, 'Prover key') };
 }
 
-function toWsUrl(url: string): string {
-  return url.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-}
-
 async function requireSession(): Promise<Session> {
   const session = await getSession();
   if (!session) throw connectorError('Disconnected', 'Wallet is locked');
   return session;
 }
 
-async function requireConnected(origin: string): Promise<Session> {
-  if (!(await isAllowed(origin))) {
+async function requireConnected(origin: string, connectionId?: string): Promise<Session> {
+  const active = await getActiveProfile();
+  if (connectionId !== undefined) {
+    const conn = await getConnection(connectionId);
+    if (!conn || conn.origin !== origin || conn.profileKey !== active.key) {
+      throw connectorError('Disconnected', 'This connection has ended; connect again');
+    }
+    if (!(await isAllowed(origin, active.key))) {
+      throw connectorError('Disconnected', 'This connection has ended; connect again');
+    }
+    return requireSession();
+  }
+  if (!(await isAllowed(origin, active.key))) {
     throw connectorError('PermissionRejected', `${origin} is not authorized; call connect() first`);
   }
   return requireSession();
 }
 
-// Grant the origin, prompting the user first when it isn't already connected
-// (not yet allowed, or the wallet is locked). Resolves only once the origin is
-// granted and the wallet unlocked; rejects with `Rejected` if the user
-// declines. Shared by connect() and hintUsage(). The approval surface also
-// offers unlock when the wallet is locked.
+/** Display data for an `addNetwork` approval (MIP-0042). */
+export interface AddNetworkApprovalPayload {
+  name: string;
+  networkId: string;
+  indexerHttp: string;
+  indexerWs: string;
+  transport: SubmissionTransport;
+  submissionUrl: string;
+  dust: boolean;
+  genesisHash: string;
+}
+
+/** One candidate profile offered in a multi-match `connect` approval (MIP-0042). */
+export interface ConnectChoicePayload {
+  key: string;
+  name: string;
+  networkId: string;
+  transport: SubmissionTransport;
+  submissionUrl: string;
+  indexerHttp: string;
+  indexerWs: string;
+  genesisHash?: string;
+}
+
+/** Display data for a `connect` approval. */
+export interface ConnectApprovalPayload {
+  networkId: string;
+  profileKey?: string;
+  profileName?: string;
+  submissionUrl?: string;
+  switchFrom?: string;
+  choices?: ConnectChoicePayload[];
+}
+
+// Serialize competing profile switches so two connects can never interleave.
+let switchChain: Promise<unknown> = Promise.resolve();
+function oneSwitchAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const next = switchChain.then(run, run);
+  switchChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function assertNotBusyForSwitch(): void {
+  if (hasPendingApproval() || hasTxOpsInFlight()) {
+    throw connectorError('InternalError', 'Wallet is busy with another request; finish it before switching networks');
+  }
+}
+
+interface ParsedConnectSelector {
+  named: boolean;
+  networkId: string | null;
+  profileId: string | null;
+  endpoint: string | null;
+}
+
+function parseConnectArgs(params: unknown[]): ParsedConnectSelector {
+  const rawNetworkId = params[0];
+  const rawOptions = params[1];
+  const named = rawNetworkId !== undefined && rawNetworkId !== null;
+  if (named && (typeof rawNetworkId !== 'string' || rawNetworkId === '')) {
+    throw connectorError('InvalidRequest', 'connect networkId must be a non-empty string');
+  }
+
+  let profileId: string | null = null;
+  let endpoint: string | null = null;
+
+  if (rawOptions !== undefined) {
+    if (rawOptions === null || typeof rawOptions !== 'object' || Array.isArray(rawOptions)) {
+      throw connectorError('InvalidRequest', 'connect options must be an object');
+    }
+    const opts = rawOptions as Record<string, unknown>;
+    const unknownKeys = Object.keys(opts).filter((k) => k !== 'profileId' && k !== 'endpoint');
+    if (unknownKeys.length > 0) {
+      throw connectorError('InvalidRequest', `Unknown connect option(s): ${unknownKeys.join(', ')}`);
+    }
+    const hasProfileId = 'profileId' in opts && opts.profileId !== undefined;
+    const hasEndpoint = 'endpoint' in opts && opts.endpoint !== undefined;
+    if (hasProfileId && hasEndpoint) {
+      throw connectorError('InvalidRequest', 'Specify at most one of profileId or endpoint');
+    }
+    if (hasProfileId) {
+      if (!named) {
+        throw connectorError('InvalidRequest', 'profileId cannot be supplied without a networkId');
+      }
+      if (typeof opts.profileId !== 'string' || opts.profileId === '') {
+        throw connectorError('InvalidRequest', 'profileId must be a non-empty string');
+      }
+      profileId = opts.profileId;
+    }
+    if (hasEndpoint) {
+      if (typeof opts.endpoint !== 'string') {
+        throw connectorError('InvalidRequest', 'endpoint must be an absolute URL string');
+      }
+      if (named) {
+        try {
+          new URL(opts.endpoint);
+        } catch {
+          throw connectorError('InvalidRequest', 'endpoint must be a valid absolute URL');
+        }
+        endpoint = opts.endpoint;
+      }
+    }
+  }
+
+  return { named, networkId: named ? (rawNetworkId as string) : null, profileId, endpoint };
+}
+
+async function resolveConnectCandidates(
+  origin: string,
+  selector: ParsedConnectSelector,
+): Promise<{ active: NetworkProfile; candidates: NetworkProfile[] }> {
+  const active = await getActiveProfile();
+  if (!selector.named) {
+    return { active, candidates: [active] };
+  }
+  const networkId = selector.networkId!;
+  if (selector.profileId !== null) {
+    const resolved = await resolveProfileId(origin, selector.profileId);
+    if (!resolved || resolved.networkId !== networkId) {
+      throw connectorError('InvalidRequest', `Unknown or invalid profileId for network "${networkId}"`);
+    }
+    return { active, candidates: [resolved] };
+  }
+  const all = await listAllProfiles();
+  const candidates = all.filter(
+    (p) =>
+      p.networkId === networkId &&
+      (selector.endpoint === null || sameEndpointUrl(p.submissionUrl, selector.endpoint)),
+  );
+  if (candidates.length === 0) {
+    throw connectorError(
+      'InvalidRequest',
+      `No saved network matches "${networkId}"${selector.endpoint ? ` at ${selector.endpoint}` : ''}`,
+    );
+  }
+  return { active, candidates };
+}
+
+async function assertGenesisUnchanged(profile: NetworkProfile): Promise<void> {
+  if (!profile.genesisHash) return;
+  const { developerMode } = await getSettings();
+  let liveHash: string;
+  try {
+    liveHash = await probeGenesisHash(profile.indexerHttp, { allowLoopback: developerMode });
+  } catch {
+    throw connectorError('InternalError', 'Saved network indexer could not be verified');
+  }
+  if (liveHash !== profile.genesisHash.toLowerCase()) {
+    throw connectorError(
+      'InternalError',
+      'Saved network first-block hash changed; use of saved state is blocked',
+    );
+  }
+}
+
+async function assertUsableWallet(networkId: string): Promise<Session | null> {
+  const session = await getSession();
+  if (session) return session;
+  if (typeof offscreen.walletList === 'function') {
+    const wallets = await offscreen.walletList(networkId).catch(() => []);
+    if (wallets.length === 0) {
+      throw connectorError('InternalError', 'No wallet available; create or import one first');
+    }
+  }
+  return null;
+}
+
+// Grant the origin on the active profile, prompting the user first when it isn't
+// already granted there or the wallet is locked. Shared by connect() and hintUsage().
 async function ensureConnected(
   origin: string,
-  networkId: string,
+  profile: NetworkProfile,
   senderTabId?: number,
   preparedPanel?: Promise<boolean>,
   requester?: string,
 ): Promise<void> {
-  const allowed = await isAllowed(origin);
-  const session = await getSession();
+  const allowed = await isAllowed(origin, profile.key);
+  const session = await assertUsableWallet(profile.networkId);
   if (!allowed || !session) {
-    const approved = await requestApproval('connect', origin, { networkId }, senderTabId, preparedPanel, requester);
+    const payload: ConnectApprovalPayload = {
+      networkId: profile.networkId,
+      profileKey: profile.key,
+      profileName: profile.name,
+      submissionUrl: profile.submissionUrl,
+    };
+    const approved = await requestApproval('connect', origin, payload, senderTabId, preparedPanel, requester);
     if (!approved) throw connectorError('Rejected', 'User rejected the connection request');
     await requireSession();
   }
-  await grant(origin, networkId);
+  await grant(origin, profile.networkId, Date.now(), profile.key);
+}
+
+async function connectOnActive(
+  origin: string,
+  active: NetworkProfile,
+  senderTabId?: number,
+  preparedPanel?: Promise<boolean>,
+  requester?: string,
+  docTarget?: DocumentTarget,
+): Promise<{ connectionId: string }> {
+  await assertGenesisUnchanged(active);
+  await ensureConnected(origin, active, senderTabId, preparedPanel, requester);
+  const conn = await createConnection(origin, active.key, active.networkId, docTarget);
+  return { connectionId: conn.connectionId };
+}
+
+async function handleConnect(
+  origin: string,
+  params: unknown[],
+  senderTabId?: number,
+  preparedPanel?: Promise<boolean>,
+  requester?: string,
+  docTarget?: DocumentTarget,
+): Promise<{ connectionId: string }> {
+  const selector = parseConnectArgs(params);
+  const initial = await resolveConnectCandidates(origin, selector);
+  if (initial.candidates.some((c) => c.key === initial.active.key)) {
+    return connectOnActive(origin, initial.active, senderTabId, preparedPanel, requester, docTarget);
+  }
+
+  return oneSwitchAtATime(async () => {
+    // Re-read inside the switch mutex: an earlier switch may already have selected a match.
+    const { active, candidates } = await resolveConnectCandidates(origin, selector);
+    if (candidates.some((c) => c.key === active.key)) {
+      return connectOnActive(origin, active, senderTabId, preparedPanel, requester, docTarget);
+    }
+
+    assertNotBusyForSwitch();
+
+    const session = await assertUsableWallet(active.networkId);
+
+    let target: NetworkProfile | null = null;
+    if (candidates.length === 1) {
+      target = candidates[0]!;
+    } else {
+      const granted: NetworkProfile[] = [];
+      for (const candidate of candidates) {
+        if (await isAllowed(origin, candidate.key)) granted.push(candidate);
+      }
+      if (granted.length === 1) target = granted[0]!;
+    }
+
+    const alreadyGranted = target !== null && (await isAllowed(origin, target.key));
+    const needsPrompt = !alreadyGranted || !session;
+
+    if (needsPrompt) {
+      const payload: ConnectApprovalPayload = target
+        ? {
+            networkId: target.networkId,
+            profileKey: target.key,
+            profileName: target.name,
+            submissionUrl: target.submissionUrl,
+            switchFrom: active.name,
+          }
+        : {
+            networkId: selector.networkId!,
+            switchFrom: active.name,
+            choices: candidates.map((c) => ({
+              key: c.key,
+              name: c.name,
+              networkId: c.networkId,
+              transport: c.transport,
+              submissionUrl: c.submissionUrl,
+              indexerHttp: c.indexerHttp,
+              indexerWs: c.indexerWs,
+              ...(c.genesisHash ? { genesisHash: c.genesisHash } : {}),
+            })),
+          };
+      if (payload.choices) {
+        const decision = await requestApprovalDecision('connect', origin, payload, senderTabId, preparedPanel, requester);
+        if (!decision.approved) throw connectorError('Rejected', 'User rejected the connection request');
+        target = candidates.find((c) => c.key === decision.choice) ?? null;
+        if (!target) throw connectorError('Rejected', 'No target network was selected');
+      } else {
+        const approved = await requestApproval('connect', origin, payload, senderTabId, preparedPanel, requester);
+        if (!approved) throw connectorError('Rejected', 'User rejected the connection request');
+      }
+    }
+
+    // Recheck session, busy state, selector validity, and chain identity before committing.
+    if (!(await getSession())) {
+      throw connectorError('InternalError', 'Wallet is locked');
+    }
+    assertNotBusyForSwitch();
+    const rechecked = await resolveConnectCandidates(origin, selector);
+    const committedTarget = rechecked.candidates.find((c) => c.key === target!.key);
+    if (!committedTarget) {
+      throw connectorError('InvalidRequest', 'Target network profile is no longer available');
+    }
+    await assertGenesisUnchanged(committedTarget);
+
+    await switchToProfile(committedTarget);
+    await grant(origin, committedTarget.networkId, Date.now(), committedTarget.key);
+    const conn = await createConnection(origin, committedTarget.key, committedTarget.networkId, docTarget);
+    return { connectionId: conn.connectionId };
+  });
+}
+
+async function handleAddNetwork(
+  origin: string,
+  params: unknown[],
+  senderTabId?: number,
+  requester?: string,
+): Promise<{ status: 'added' | 'exists'; profileId: string }> {
+  const { developerMode } = await getSettings();
+  const def = validateNetworkDefinition(params[0], { allowLoopback: developerMode });
+
+  const existing = await findMatchingProfile(def);
+  if (existing) {
+    const profileId = await issueProfileId(origin, existing.key);
+    return { status: 'exists', profileId };
+  }
+
+  const genesisHash = await probeGenesisHash(def.indexerHttp, { allowLoopback: developerMode });
+  const payload: AddNetworkApprovalPayload = {
+    name: def.name,
+    networkId: def.networkId,
+    indexerHttp: def.indexerHttp,
+    indexerWs: def.indexerWs,
+    transport: def.transport,
+    submissionUrl: def.submissionUrl,
+    dust: def.dust,
+    genesisHash,
+  };
+  const approved = await requestApproval('addNetwork', origin, payload, senderTabId, undefined, requester);
+  if (!approved) throw connectorError('Rejected', 'User declined to add the network');
+
+  const { status, profile } = await saveCustomProfileOnce(def, genesisHash);
+  const profileId = await issueProfileId(origin, profile.key);
+  return { status, profileId };
 }
 
 async function syncedBalances(session: Session): Promise<WalletBalances> {
@@ -158,9 +499,11 @@ async function syncedBalances(session: Session): Promise<WalletBalances> {
   const key = [
     session.walletName,
     String(session.unlockedAt),
+    networkStorageKey(network),
     network.id,
     network.nodeUrl,
     network.indexerUrl,
+    networkIndexerWsUrl(network),
     prover.type,
     prover.type === 'server' ? prover.url : '',
   ].join('\u0000');
@@ -226,11 +569,12 @@ async function balance(
   senderTabId?: number,
   preparedPanel?: Promise<boolean>,
   requester?: string,
+  connectionId?: string,
 ): Promise<{ tx: string }> {
-  const session = await requireConnected(origin);
+  const session = await requireConnected(origin, connectionId);
   const tx = assertTxHex(String(params[0] ?? ''));
-  const payFees = payFeesOption(params[1]);
   const network = await getNetworkConfig();
+  const payFees = network.dust === false ? false : payFeesOption(params[1]);
   // The user is about to authorize spending, so the approval must say what
   // leaves the wallet. A summary that cannot be produced (a stage the ledger
   // won't decode) is not a reason to hide the request: the screen states
@@ -248,40 +592,46 @@ async function balance(
   const approved = await requestApproval('balance', origin, payload, senderTabId, preparedPanel, requester);
   if (!approved) throw connectorError('Rejected', 'User rejected the transaction');
 
-  const { txHex } = await offscreen.balanceTransaction({
-    seedHex: session.seedHex,
-    walletName: session.walletName,
-    network,
-    txHex: tx,
-    sealed,
-    payFees,
+  return withTxOp(async () => {
+    const { txHex } = await offscreen.balanceTransaction({
+      seedHex: session.seedHex,
+      walletName: session.walletName,
+      network,
+      txHex: tx,
+      sealed,
+      payFees,
+    });
+    return { tx: txHex };
   });
-  return { tx: txHex };
 }
 
-// Exported for unit testing; the message handler below is the only production
-// caller. Brackets the entire request as ONE in-flight op — this holds the
-// keepalive and blocks idle teardown (via the op counter + lifecycle epoch) for
-// the whole call. Without it, a read-only op (balances/history/signData) landing
-// after teardown would recreate the offscreen document and start sync but never
-// fire endOp, so teardown would never be rescheduled and the wallet would sync
-// forever; a pending teardown timer could also close the document mid-request.
-// The counter is refcounted, so this composes with any nested op.
 export async function dispatch(
   origin: string,
   method: ConnectorMethod,
   params: unknown[],
   senderTabId?: number,
   requester?: string,
+  connectionId?: string,
+  docTarget?: DocumentTarget,
 ): Promise<unknown> {
   const preparedPanel = APPROVAL_METHODS.has(method) ? prepareApprovalPanel(senderTabId) : undefined;
   const releaseRequester = trackRequester(requester);
   beginOp();
   try {
-    const result = await dispatchMethod(origin, method, params, senderTabId, preparedPanel, requester);
+    const result = await dispatchMethod(
+      origin,
+      method,
+      params,
+      senderTabId,
+      preparedPanel,
+      requester,
+      connectionId,
+      docTarget ?? (requester ? { documentKey: requester, tabId: senderTabId } : undefined),
+    );
     // A connected dApp talking to the wallet is usually the user at work, even with
     // the panel closed, so it extends the session — up to a ceiling (auto-lock.ts).
-    if (await isAllowed(origin)) await recordActivity(Date.now(), { byUser: false });
+    const active = await getActiveProfile();
+    if (await isAllowed(origin, active.key)) await recordActivity(Date.now(), { byUser: false });
     return result;
   } finally {
     endOp();
@@ -296,6 +646,8 @@ async function dispatchMethod(
   senderTabId?: number,
   preparedPanel?: Promise<boolean>,
   requester?: string,
+  connectionId?: string,
+  docTarget?: DocumentTarget,
 ): Promise<unknown> {
   // CIP-30 shares this transport and its origin permissions, but not its
   // method namespace: `cardano.*` is the Cardano bridge, everything else is the
@@ -310,15 +662,11 @@ async function dispatchMethod(
   }
 
   switch (method) {
-    case 'connect': {
-      const networkId = String(params[0] ?? '');
-      const settings = await getSettings();
-      if (networkId !== settings.network) {
-        throw connectorError('InvalidRequest', `Wallet is connected to "${settings.network}", not "${networkId}"`);
-      }
-      await ensureConnected(origin, networkId, senderTabId, preparedPanel, requester);
-      return true;
-    }
+    case 'addNetwork':
+      return handleAddNetwork(origin, params, senderTabId, requester);
+
+    case 'connect':
+      return handleConnect(origin, params, senderTabId, preparedPanel, requester, docTarget);
 
     case 'hintUsage': {
       // The dApp hints which methods it intends to use so the wallet can ask
@@ -327,29 +675,43 @@ async function dispatchMethod(
       // origin isn't already connected and resolve only after the user grants
       // (spec: "resolve the promise only after the user has granted the
       // permissions"). Already-connected origins resolve without a prompt.
-      const settings = await getSettings();
-      await ensureConnected(origin, settings.network, senderTabId, preparedPanel, requester);
+      const active = await getActiveProfile();
+      if (connectionId !== undefined) {
+        const conn = await getConnection(connectionId);
+        if (!conn || conn.origin !== origin || conn.profileKey !== active.key) {
+          throw connectorError('Disconnected', 'This connection has ended; connect again');
+        }
+      }
+      await ensureConnected(origin, active, senderTabId, preparedPanel, requester);
       return undefined;
     }
 
     case 'getConnectionStatus': {
-      const settings = await getSettings();
+      const active = await getActiveProfile();
       const session = await getSession();
-      const allowed = await isAllowed(origin);
+      const allowed = await isAllowed(origin, active.key);
+      if (connectionId !== undefined) {
+        const conn = await getConnection(connectionId);
+        const live = Boolean(conn && conn.origin === origin && conn.profileKey === active.key && allowed && session);
+        const status: ConnectionStatus = live
+          ? { status: 'connected', networkId: conn!.networkId }
+          : { status: 'disconnected' };
+        return status;
+      }
       const status: ConnectionStatus =
         allowed && session
-          ? { status: 'connected', networkId: settings.network }
+          ? { status: 'connected', networkId: active.networkId }
           : { status: 'disconnected' };
       return status;
     }
 
     case 'getConfiguration': {
-      await requireConnected(origin);
+      await requireConnected(origin, connectionId);
       const network = await getNetworkConfig();
       const prover = resolveProverConfig(network);
       const configuration: Configuration = {
         indexerUri: network.indexerUrl,
-        indexerWsUri: toWsUrl(network.indexerUrl) + '/ws',
+        indexerWsUri: networkIndexerWsUrl(network),
         ...(prover.type === 'server' ? { proverServerUri: prover.url } : {}),
         substrateNodeUri: network.nodeUrl,
         networkId: network.id,
@@ -358,7 +720,7 @@ async function dispatchMethod(
     }
 
     case 'getProvingProvider': {
-      await requireConnected(origin);
+      await requireConnected(origin, connectionId);
       // The callable provider remains in the page; this handshake verifies the
       // connection before the injected proxy returns it.
       return true;
@@ -366,7 +728,7 @@ async function dispatchMethod(
 
     case 'provingProviderCheck':
     case 'provingProviderProve': {
-      await requireConnected(origin);
+      await requireConnected(origin, connectionId);
       const serializedPreimage = assertBytes(params[0], 'Serialized preimage');
       const keyLocation = params[1];
       if (typeof keyLocation !== 'string' || keyLocation === '') {
@@ -381,18 +743,20 @@ async function dispatchMethod(
       if (overwriteBindingInput !== undefined && typeof overwriteBindingInput !== 'bigint') {
         throw connectorError('InvalidRequest', 'overwriteBindingInput must be a bigint');
       }
-      return offscreen.provingProviderProve({
-        network,
-        origin,
-        serializedPreimage,
-        keyLocation,
-        keyMaterial,
-        overwriteBindingInput,
-      });
+      return withTxOp(() =>
+        offscreen.provingProviderProve({
+          network,
+          origin,
+          serializedPreimage,
+          keyLocation,
+          keyMaterial,
+          overwriteBindingInput,
+        }),
+      );
     }
 
     case 'proverKeyPut': {
-      await requireConnected(origin);
+      await requireConnected(origin, connectionId);
       const [sha256, uploadId, index, count, chunk] = params;
       if (typeof uploadId !== 'string' || uploadId === '' || uploadId.length > 64) {
         throw connectorError('InvalidRequest', 'Prover key upload needs an upload id');
@@ -411,14 +775,14 @@ async function dispatchMethod(
     }
 
     case 'getShieldedBalances': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       return (await syncedBalances(session)).shielded;
     }
 
     // Asks every time, as deriveAppSecret does: the list shows the site every
     // shielded coin, nonces included, which totals alone never did.
     case 'getShieldedCoins': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const approved = await requestApproval('shieldedCoins', origin, {}, senderTabId, preparedPanel, requester);
       if (!approved) throw connectorError('Rejected', 'User rejected sharing shielded coins');
       const network = await getNetworkConfig();
@@ -428,40 +792,42 @@ async function dispatchMethod(
     }
 
     case 'getUnshieldedBalances': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       return (await syncedBalances(session)).unshielded;
     }
 
     case 'getDustBalance': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
+      const network = await getNetworkConfig();
+      if (network.dust === false) return { cap: 0n, balance: 0n };
       const balances = await syncedBalances(session);
       return { cap: balances.dustGeneration?.limit ?? 0n, balance: balances.dust };
     }
 
     case 'getShieldedAddresses': {
-      const session = await requireConnected(origin);
-      const settings = await getSettings();
+      const session = await requireConnected(origin, connectionId);
+      const network = await getNetworkConfig();
       return {
-        shieldedAddress: addressFor(session, 'zswap', settings.network),
+        shieldedAddress: addressFor(session, 'zswap', network.id),
         shieldedCoinPublicKey: session.shieldedCoinPublicKey,
         shieldedEncryptionPublicKey: session.shieldedEncryptionPublicKey,
       };
     }
 
     case 'getUnshieldedAddress': {
-      const session = await requireConnected(origin);
-      const settings = await getSettings();
-      return { unshieldedAddress: addressFor(session, 'nightExternal', settings.network) };
+      const session = await requireConnected(origin, connectionId);
+      const network = await getNetworkConfig();
+      return { unshieldedAddress: addressFor(session, 'nightExternal', network.id) };
     }
 
     case 'getDustAddress': {
-      const session = await requireConnected(origin);
-      const settings = await getSettings();
-      return { dustAddress: addressFor(session, 'dust', settings.network) };
+      const session = await requireConnected(origin, connectionId);
+      const network = await getNetworkConfig();
+      return { dustAddress: addressFor(session, 'dust', network.id) };
     }
 
     case 'getTxHistory': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const pageNumber = Number(params[0]);
       const pageSize = Number(params[1]);
       if (!Number.isInteger(pageNumber) || pageNumber < 0 || !Number.isInteger(pageSize) || pageSize <= 0) {
@@ -478,7 +844,7 @@ async function dispatchMethod(
     }
 
     case 'signData': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const data = params[0];
       const options = (params[1] ?? {}) as { encoding?: unknown; keyType?: unknown };
       if (typeof data !== 'string') {
@@ -505,20 +871,22 @@ async function dispatchMethod(
       if (!approved) throw connectorError('Rejected', 'User rejected the signing request');
 
       const network = await getNetworkConfig();
-      try {
-        const signed: Signature = await offscreen.signData({ seedHex: session.seedHex, network, data, encoding });
-        return signed;
-      } catch (err) {
-        // The realistic failure here is malformed hex/base64 input.
-        throw connectorError('InvalidRequest', (err as Error).message ?? 'Failed to sign data');
-      }
+      return withTxOp(async () => {
+        try {
+          const signed: Signature = await offscreen.signData({ seedHex: session.seedHex, network, data, encoding });
+          return signed;
+        } catch (err) {
+          // The realistic failure here is malformed hex/base64 input.
+          throw connectorError('InvalidRequest', (err as Error).message ?? 'Failed to sign data');
+        }
+      });
     }
 
     // Wallet extension method (not in dapp-connector-api). Derives a
     // deterministic, private, per-(origin, domain) app secret. See
     // specs/003-derive-app-secret.
     case 'deriveAppSecret': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const domain = params[0];
       // Short printable-ASCII label — reject control chars / oversized input.
       if (
@@ -550,16 +918,17 @@ async function dispatchMethod(
     }
 
     case 'balanceSealedTransaction':
-      return balance(origin, true, params, senderTabId, preparedPanel, requester);
+      return balance(origin, true, params, senderTabId, preparedPanel, requester, connectionId);
 
     case 'balanceUnsealedTransaction':
-      return balance(origin, false, params, senderTabId, preparedPanel, requester);
+      return balance(origin, false, params, senderTabId, preparedPanel, requester, connectionId);
 
     case 'makeIntent': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const inputs = (params[0] ?? []) as DesiredInput[];
       const outputs = (params[1] ?? []) as DesiredOutput[];
-      const payFees = payFeesOption(params[2]);
+      const network = await getNetworkConfig();
+      const payFees = network.dust === false ? false : payFeesOption(params[2]);
       if (!Array.isArray(inputs) || !Array.isArray(outputs) || inputs.length + outputs.length === 0) {
         throw connectorError('InvalidRequest', 'makeIntent requires at least one input or output');
       }
@@ -590,22 +959,24 @@ async function dispatchMethod(
       );
       if (!approved) throw connectorError('Rejected', 'User rejected the transaction');
 
-      const network = await getNetworkConfig();
-      const { txHex } = await offscreen.makeIntent({
-        seedHex: session.seedHex,
-        walletName: session.walletName,
-        network,
-        inputs: inputDtos,
-        outputs: outputDtos,
-        payFees,
+      return withTxOp(async () => {
+        const { txHex } = await offscreen.makeIntent({
+          seedHex: session.seedHex,
+          walletName: session.walletName,
+          network,
+          inputs: inputDtos,
+          outputs: outputDtos,
+          payFees,
+        });
+        return { tx: txHex };
       });
-      return { tx: txHex };
     }
 
     case 'makeTransfer': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const outputs = (params[0] ?? []) as DesiredOutput[];
-      const payFees = payFeesOption(params[1]);
+      const network = await getNetworkConfig();
+      const payFees = network.dust === false ? false : payFeesOption(params[1]);
       if (!Array.isArray(outputs) || outputs.length === 0) {
         throw connectorError('InvalidRequest', 'makeTransfer requires at least one desired output');
       }
@@ -629,28 +1000,31 @@ async function dispatchMethod(
       );
       if (!approved) throw connectorError('Rejected', 'User rejected the transfer');
 
-      const network = await getNetworkConfig();
-      const { txHex } = await offscreen.transferBuild({
-        seedHex: session.seedHex,
-        walletName: session.walletName,
-        network,
-        requests,
-        payFees,
+      return withTxOp(async () => {
+        const { txHex } = await offscreen.transferBuild({
+          seedHex: session.seedHex,
+          walletName: session.walletName,
+          network,
+          requests,
+          payFees,
+        });
+        return { tx: txHex };
       });
-      return { tx: txHex };
     }
 
     case 'submitTransaction': {
-      const session = await requireConnected(origin);
+      const session = await requireConnected(origin, connectionId);
       const txHex = assertTxHex(String(params[0] ?? ''));
       const network = await getNetworkConfig();
-      await offscreen.transferSubmit({
-        seedHex: session.seedHex,
-        walletName: session.walletName,
-        network,
-        txHex,
+      return withTxOp(async () => {
+        await offscreen.transferSubmit({
+          seedHex: session.seedHex,
+          walletName: session.walletName,
+          network,
+          txHex,
+        });
+        return undefined;
       });
-      return undefined;
     }
 
     default:
@@ -678,7 +1052,22 @@ export function registerConnectorHandlers(): void {
     }
     try {
       const params = decodeBigintJson<unknown[]>(data.paramsJson);
-      const result = await dispatch(origin, data.method as ConnectorMethod, params, sender?.tab?.id, requesterKey(sender));
+      const reqKey = requesterKey(sender);
+      const docTarget: DocumentTarget = {
+        documentKey: reqKey,
+        tabId: sender?.tab?.id,
+        frameId: sender?.frameId,
+        documentId: (sender as { documentId?: string } | undefined)?.documentId,
+      };
+      const result = await dispatch(
+        origin,
+        data.method as ConnectorMethod,
+        params,
+        sender?.tab?.id,
+        reqKey,
+        data.connectionId,
+        docTarget,
+      );
       return { ok: true as const, resultJson: encodeBigintJson(result ?? null) };
     } catch (err) {
       // A CIP-30 error is a plain object with a NUMERIC code (or only
@@ -707,7 +1096,7 @@ export function registerConnectorHandlers(): void {
   });
 
   onMessage('approvalResolve', async ({ data }) => {
-    resolveApproval(data.id, data.approved);
+    resolveApproval(data.id, data.approved, data.choice);
     // Deciding an approval is the user at work, and resets the dApp ceiling.
     if (await getSession()) await recordActivity(Date.now());
   });
@@ -771,8 +1160,8 @@ async function dispatchCip30(
   if (method === 'isEnabled') return isAllowed(origin);
 
   if (method === 'enable') {
-    const settings = await getSettings();
-    await ensureConnected(origin, settings.network, senderTabId, undefined, requester);
+    const active = await getActiveProfile();
+    await ensureConnected(origin, active, senderTabId, undefined, requester);
     // Fail here rather than at the first getBalance: a dApp that enabled
     // successfully reasonably assumes the wallet can answer.
     await requireCardano(false);
@@ -825,5 +1214,6 @@ async function dispatchCip30(
   }
 
   const { config, mnemonic, accountIndex } = context;
-  return offscreen.cardanoCip30({ mnemonic, config, method, params, accountIndex });
+  const run = () => offscreen.cardanoCip30({ mnemonic, config, method, params, accountIndex });
+  return CIP30_SIGNING.has(method) ? withTxOp(run) : run();
 }

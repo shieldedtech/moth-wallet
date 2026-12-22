@@ -79,6 +79,19 @@ export class IndexerClient {
     return result.block;
   }
 
+  /** First-block (height 0) hash as 64 lowercase hex digits (MIP-0042 chain identity). */
+  async getGenesisHash(): Promise<string> {
+    const result = await this.query<{ block: { hash?: unknown } | null }>(
+      '{ block(offset: { height: 0 }) { hash } }',
+      {},
+    );
+    const hash = result.block?.hash;
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash)) {
+      throw new NetworkError(`Indexer at ${this.url} returned no valid first-block hash`);
+    }
+    return hash.toLowerCase();
+  }
+
   /**
    * Size of the DUST generation tree after the block at `height`, or null when the
    * block is unknown or the indexer predates the field (4.2). Its own query, so an

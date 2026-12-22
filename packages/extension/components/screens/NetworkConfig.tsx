@@ -14,6 +14,7 @@ import {
 } from '@shieldedtech/moth-wallet/types/network';
 import { t, type MessageKey } from '../../lib/i18n';
 import { sendMessage, type NetworkEndpoints } from '../../lib/messaging/protocol';
+import type { SavedNetworkProfile } from '../../lib/background/network-profiles';
 import type { ProtocolStatusDTO } from '../../lib/offscreen/messaging';
 import { Button } from '../ui/button';
 import { DialogShell } from '../ui/dialog';
@@ -554,9 +555,49 @@ export function ProtocolCard({ networkName, protocol }: { networkName: string; p
 export function NetworkConfig({ onBack, onSaved }: { onBack: () => void; onSaved: () => Promise<void> }) {
   const net = useNetworkConfig();
   const protocol = useProtocolStatus();
+  const [customProfiles, setCustomProfiles] = useState<SavedNetworkProfile[]>([]);
+  const [activeCustomKey, setActiveCustomKey] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void sendMessage('networkProfilesList', undefined)
+      .then(({ profiles, activeKey }) => {
+        setCustomProfiles(profiles);
+        setActiveCustomKey(activeKey);
+      })
+      .catch(() => {});
+  }, []);
+
+  const selectCustomProfile = async (key: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await sendMessage('networkProfileSelect', { key, resyncApproved: true });
+      setActiveCustomKey(key);
+      await onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('network_saveError'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeCustom = async (key: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await sendMessage('networkProfileRemove', { key });
+      setCustomProfiles(next.profiles);
+      setActiveCustomKey(next.activeKey);
+      if (activeCustomKey === key) await onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('network_saveError'));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const save = async (resyncApproved: boolean) => {
     setSaving(true);
@@ -598,6 +639,39 @@ export function NetworkConfig({ onBack, onSaved }: { onBack: () => void; onSaved
           {t('network_intro')}
         </p>
         {net.ready && <ProtocolCard networkName={networkLabel(net.current)} protocol={protocol} />}
+        {customProfiles.length > 0 && (
+          <div className="flex flex-col gap-2 rounded-[16px] bg-card p-4">
+            <p className="section-label m-0">{t('network_customTitle')}</p>
+            {customProfiles.map((profile) => {
+              const active = activeCustomKey === profile.key;
+              return (
+                <div
+                  key={profile.key}
+                  className={`flex items-center gap-2 rounded-[12px] border-[1.5px] px-3 py-2.5 ${
+                    active ? 'border-secondary bg-accent' : 'border-border bg-background'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={saving || active}
+                    onClick={() => void selectCustomProfile(profile.key)}
+                    className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left"
+                  >
+                    <span className="block truncate text-sm font-bold">{profile.name}</span>
+                    <span className="block truncate font-mono text-[11.5px] text-muted-foreground">
+                      {profile.dust
+                        ? `${profile.networkId} · ${profile.submissionUrl}`
+                        : `${profile.networkId} · ${t('network_customNoDust')} · ${profile.submissionUrl}`}
+                    </span>
+                  </button>
+                  <Button variant="chip" size="sm" disabled={saving} onClick={() => void removeCustom(profile.key)}>
+                    {t('network_customRemove')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <NetworkFields state={net} />
         <NoteCard variant="neutral" icon={RefreshCw}>
           {t('network_resyncNote')}

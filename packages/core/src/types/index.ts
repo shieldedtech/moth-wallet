@@ -1,4 +1,4 @@
-export type { NetworkConfig, NetworkEndpoints, ProverConfig } from './network.js';
+export type { NetworkConfig, NetworkEndpoints, ProverConfig, SubmissionTransport } from './network.js';
 export type {
   WalletInfo,
   BackupKind,

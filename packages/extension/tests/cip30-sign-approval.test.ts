@@ -31,7 +31,11 @@ vi.mock('../lib/background/approvals', () => ({
   trackRequester: vi.fn(() => () => {}),
 }));
 
-vi.mock('../lib/background/sync-service', () => ({ beginOp: vi.fn(), endOp: vi.fn() }));
+vi.mock('../lib/background/sync-service', () => ({
+  beginOp: vi.fn(),
+  endOp: vi.fn(),
+  withTxOp: <T>(run: () => Promise<T>) => run(),
+}));
 
 const requireCardano = vi.fn();
 vi.mock('../lib/background/cardano-session', () => ({ requireCardano: (needs: boolean) => requireCardano(needs) }));

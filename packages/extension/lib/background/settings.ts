@@ -13,6 +13,12 @@ import {
 } from '@shieldedtech/moth-wallet/types/network';
 import { isCardanoApiUrlAllowed } from '@shieldedtech/moth-wallet/cardano/network';
 import type { ExtensionSettings, NetworkEndpoints, NodeAuthHeader } from '../messaging/protocol';
+import {
+  ACTIVE_PROFILE_KEY,
+  PROFILES_KEY,
+  savedProfileToNetworkConfig,
+  type SavedNetworkProfile,
+} from './network-profiles';
 
 const SETTINGS_KEY = 'settings';
 
@@ -194,10 +200,21 @@ export async function updateSettings(patch: Partial<ExtensionSettings>): Promise
 }
 
 /**
- * Resolve endpoints for a network. Saved overrides only belong to the selected
- * settings network; explicit lookups for other networks use their presets.
+ * Resolve endpoints for a network. When `networkId` is omitted and a custom
+ * MIP-0042 profile is active, returns that profile's full NetworkConfig.
+ * Otherwise resolves built-in presets with any saved endpoint overrides for
+ * the selected built-in network.
  */
 export async function getNetworkConfig(networkId?: string): Promise<NetworkConfig> {
+  if (networkId === undefined) {
+    const stored = await browser.storage.local.get([ACTIVE_PROFILE_KEY, PROFILES_KEY]);
+    const activeKey = stored[ACTIVE_PROFILE_KEY];
+    const profiles = stored[PROFILES_KEY] as Record<string, SavedNetworkProfile> | undefined;
+    if (typeof activeKey === 'string' && profiles && Object.hasOwn(profiles, activeKey)) {
+      return savedProfileToNetworkConfig(profiles[activeKey]!);
+    }
+  }
+
   const { network: settingsNetwork, customEndpoints } = await getSettings();
   const network = networkId ?? settingsNetwork;
   const base = DEFAULT_NETWORKS[network] ?? {

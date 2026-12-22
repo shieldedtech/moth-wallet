@@ -2,10 +2,22 @@ export type ProverConfig =
   | { readonly type: 'server'; readonly url: string }
   | { readonly type: 'wasm' };
 
+export type SubmissionTransport = 'node' | 'http';
+
 export interface NetworkEndpoints {
   readonly id: string;
   readonly nodeUrl: string;
   readonly indexerUrl: string;
+  /** Explicit GraphQL WebSocket subscription URL; defaults to `toWsUrl(indexerUrl) + '/ws'`. */
+  readonly indexerWsUrl?: string;
+  /** Submission transport: Substrate WS node ('node', default) or MIP-0042 HTTP relay ('http'). */
+  readonly submissionTransport?: SubmissionTransport;
+  /** Whether transactions on this network pay DUST fees (default true). */
+  readonly dust?: boolean;
+  /** Storage/cache isolation key when multiple profiles share one `id` (defaults to `id`). */
+  readonly storageKey?: string;
+  /** Expected 64-hex first-block hash (height 0); verified before syncing saved state when set. */
+  readonly genesisHash?: string;
   /**
    * Optional header attached to node requests, for endpoints that gate access
    * behind one (preprod rate-limits and answers 403 without the operator's
@@ -82,8 +94,30 @@ export function validateNetworkUrl(url: string, label: string): void {
 export function validateNetworkConfig(config: NetworkConfig): void {
   validateNetworkUrl(config.nodeUrl, 'Node URL');
   validateNetworkUrl(config.indexerUrl, 'Indexer URL');
+  if (config.indexerWsUrl !== undefined) {
+    validateNetworkUrl(config.indexerWsUrl, 'Indexer WebSocket URL');
+  }
   const prover = resolveProverConfig(config);
   if (prover.type === 'server') validateNetworkUrl(prover.url, 'Proof server URL');
+}
+
+/** Storage/cache key isolating sync state across profiles that share a network ID. */
+export function networkStorageKey(config: Pick<NetworkEndpoints, 'id' | 'storageKey'>): string {
+  return config.storageKey ?? config.id;
+}
+
+/** Effective GraphQL WebSocket subscription URL for a network configuration. */
+export function networkIndexerWsUrl(config: Pick<NetworkEndpoints, 'indexerUrl' | 'indexerWsUrl'>): string {
+  if (config.indexerWsUrl) return config.indexerWsUrl;
+  return config.indexerUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws';
+}
+
+/**
+ * Whether `id` is `mainnet` or a valid network segment under the Midnight
+ * Bech32m address codec (case-sensitive). Matches `MidnightBech32m.validateSegment`.
+ */
+export function isValidNetworkId(id: string): boolean {
+  return id === 'mainnet' || /^[A-Za-z1-9-]+$/.test(id);
 }
 
 // Hosted endpoints live under *.shielded.tools, except preview, which stays on
