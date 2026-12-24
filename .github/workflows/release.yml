@@ -93,7 +93,7 @@ jobs:
       # maintainer approves those runs before the version PR can merge.
       - name: Create or update version PR
         if: ${{ steps.releases.outputs.hasReleases == 'true' }}
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51  # v2.1.2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a  # v2.2.0
         with:
           # Keep the compound command in a package script; the action does not
           # invoke shell operators when it executes its input.
@@ -106,7 +106,7 @@ jobs:
       # then recover or create tags and GitHub Releases through Changesets.
       - name: Publish stable release
         if: ${{ steps.releases.outputs.hasReleases == 'false' && steps.package_changes.outputs.hasReleaseWork == 'true' }}
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51  # v2.1.2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a  # v2.2.0
         with:
           publish-script: yarn run release
           # Preserve the annotated tag and target commit created by the
