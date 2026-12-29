@@ -469,15 +469,27 @@ Blockfrost-compatible API. Create a Blockfrost port there for the Cardano
 network you use, then set its API key (the config key keeps its old name):
 
 ```bash
-moth config set blockfrost-project-id <id>   # or MOTH_BLOCKFROST_PROJECT_ID
+moth config set blockfrost-project-id-preprod <id>   # or MOTH_BLOCKFROST_PROJECT_ID_PREPROD
 moth cardano status
-moth cardano register                        # DUST to this wallet
+moth cardano register                                # DUST to this wallet
 ```
 
-The CLI, TUI and daemon share `~/.moth/config`, so that one command covers all
-three; the TUI can also set it in place, on the Network screen (`n`) under
-Cardano. The extension keeps its own copy in Settings → Cardano. The value is
-masked everywhere it is shown back.
+The key and the API URL are both set per Cardano network (`-mainnet`,
+`-preprod`, `-preview`), because each provider serves each network at its own
+URL with its own key. The unsuffixed `blockfrost-project-id` and
+`blockfrost-url` still work as a fallback for every network. To use
+blockfrost.io instead of Demeter, set its URL as well as its key:
+
+```bash
+moth config set blockfrost-url-mainnet https://cardano-mainnet.blockfrost.io/api/v0
+moth config set blockfrost-project-id-mainnet <blockfrost.io project id>
+```
+
+The CLI, TUI and daemon share `~/.moth/config`, so those commands cover all
+three. The TUI can also set both in place, on the Network screen (`n`) under
+Cardano, which shows where each value comes from and warns when a blockfrost.io
+key belongs to another network or to another URL. The extension keeps its own
+copy in Settings → Cardano. The key is masked everywhere it is shown back.
 
 | Command | Description |
 |---------|-------------|
@@ -518,7 +530,7 @@ Two things surprise people, so they are worth stating:
 |---------|-------------|
 | `moth info` | Network and node status |
 | `moth airdrop` | **Stub** — does not move funds. On the local `undeployed` stack, fund from genesis via `npx midnight-wallet-cli midnight airdrop <amt> --wallet <bech32m>` (see [§2. Fund the Wallet](#2-fund-the-wallet-local-devnet-only)) |
-| `moth config get/set/unset <key> [<value>]` | Read, write, or clear a `~/.moth/config.json` key. Cardano keys: `cardano-network`, `blockfrost-project-id` (never echoed back), `blockfrost-url`, `cnight-policy-id`, `cnight-asset-name` |
+| `moth config get/set/unset <key> [<value>]` | Read, write, or clear a `~/.moth/config.json` key. Cardano keys: `blockfrost-project-id` and `blockfrost-project-id-<network>` (never echoed back), `blockfrost-url` and `blockfrost-url-<network>`, `cnight-policy-id`, `cnight-asset-name` |
 | `moth tui` | Launch interactive dashboard |
 
 > For the exhaustive reference — including every `moth daemon …` subcommand (serve, transfer, call, deploy, submit-tx, dust, key gen/list/revoke, maintenance) and the full on-disk lifecycle — see [`docs/spec/wallet-service/COMMANDS.md`](docs/spec/wallet-service/COMMANDS.md).

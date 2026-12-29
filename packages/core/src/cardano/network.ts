@@ -155,6 +155,47 @@ export function isCardanoApiUrlAllowed(url: string): boolean {
 const BLOCKFROST_IO_PROJECT_ID = /^(mainnet|preprod|preview)/;
 
 /**
+ * The Cardano network a blockfrost.io project id was issued for, read from its
+ * prefix, or null for any other provider's key (Demeter's included). Never
+ * returns any part of the key beyond that.
+ */
+export function blockfrostIoKeyNetwork(projectId: string): CardanoNetwork | null {
+  const match = BLOCKFROST_IO_PROJECT_ID.exec(projectId);
+  if (!match) return null;
+  return CARDANO_NETWORKS.find((n) => n.toLowerCase() === match[1]) ?? null;
+}
+
+/** blockfrost.io's own base URL for a Cardano network. */
+export function blockfrostIoUrl(network: CardanoNetwork): string {
+  return `https://cardano-${network.toLowerCase()}.blockfrost.io/api/v0`;
+}
+
+/**
+ * Why the configured URL and key will not work together, before anything is
+ * sent: a blockfrost.io key issued for another network (a 403 every time), or
+ * a blockfrost.io key with a URL off blockfrost.io (refused before sending).
+ * Empty when nothing is wrong that can be told without a request.
+ */
+export function cardanoApiWarnings(config: CardanoNetworkConfig): string[] {
+  const key = config.blockfrostProjectId;
+  if (!key) return [];
+  const warnings: string[] = [];
+  const keyNetwork = blockfrostIoKeyNetwork(key);
+  if (keyNetwork && keyNetwork !== config.network) {
+    warnings.push(
+      `The API key is a blockfrost.io key for ${keyNetwork}, but Cardano here is ${config.network}. `
+      + `blockfrost.io will refuse it: use a ${config.network} key.`,
+    );
+  } else if (isBlockfrostIoKeyForOtherHost(config.blockfrostUrl, key)) {
+    warnings.push(
+      'The API key is a blockfrost.io key, but the API URL is not on blockfrost.io, so the key will not be sent. '
+      + `Set the API URL to ${blockfrostIoUrl(config.network)}, or use a key from the URL's provider.`,
+    );
+  }
+  return warnings;
+}
+
+/**
  * True when `projectId` is a blockfrost.io project id and `url` is not on
  * blockfrost.io, so sending it would hand blockfrost.io's key to another provider.
  */

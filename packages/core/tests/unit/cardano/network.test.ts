@@ -3,6 +3,9 @@ import {
   CARDANO_NETWORKS,
   CardanoApiUrlRefusedError,
   CardanoNetworkUnavailableError,
+  blockfrostIoKeyNetwork,
+  blockfrostIoUrl,
+  cardanoApiWarnings,
   cardanoNetworkFor,
   cnightUnit,
   explorerTxUrl,
@@ -164,5 +167,46 @@ describe('explorer links', () => {
     expect(explorerTxUrl(resolveCardanoNetwork('mainnet'), 'abc')).toBe(
       'https://cexplorer.io/tx/abc',
     );
+  });
+});
+
+describe('blockfrostIoKeyNetwork', () => {
+  it('reads the network from a blockfrost.io project id prefix', () => {
+    expect(blockfrostIoKeyNetwork('mainnetAbc123')).toBe('Mainnet');
+    expect(blockfrostIoKeyNetwork('preprodAbc123')).toBe('Preprod');
+    expect(blockfrostIoKeyNetwork('previewAbc123')).toBe('Preview');
+  });
+
+  it('is null for any other provider\'s key', () => {
+    expect(blockfrostIoKeyNetwork('blockfrost1abc')).toBeNull();
+    expect(blockfrostIoKeyNetwork('')).toBeNull();
+  });
+});
+
+describe('cardanoApiWarnings', () => {
+  const mainnet = resolveCardanoNetwork('mainnet');
+  const onBlockfrostIo = { ...mainnet, blockfrostUrl: blockfrostIoUrl('Mainnet') };
+
+  it('is empty without a key, or with a matching key and host', () => {
+    expect(cardanoApiWarnings(mainnet)).toEqual([]);
+    expect(cardanoApiWarnings({ ...mainnet, blockfrostProjectId: 'blockfrost1abc' })).toEqual([]);
+    expect(cardanoApiWarnings({ ...onBlockfrostIo, blockfrostProjectId: 'mainnetAbc' })).toEqual([]);
+  });
+
+  it('warns when a blockfrost.io key was issued for another network', () => {
+    const [warning, ...rest] = cardanoApiWarnings({ ...onBlockfrostIo, blockfrostProjectId: 'preprodSecret123' });
+    expect(rest).toEqual([]);
+    expect(warning).toMatch(/for Preprod, but Cardano here is Mainnet/);
+  });
+
+  it('warns when a blockfrost.io key is paired with a URL off blockfrost.io, and names the fix', () => {
+    const [warning] = cardanoApiWarnings({ ...mainnet, blockfrostProjectId: 'mainnetSecret123' });
+    expect(warning).toContain('https://cardano-mainnet.blockfrost.io/api/v0');
+  });
+
+  it('never repeats the key', () => {
+    for (const key of ['preprodSecret123', 'mainnetSecret123']) {
+      expect(cardanoApiWarnings({ ...mainnet, blockfrostProjectId: key }).join(' ')).not.toContain('Secret123');
+    }
   });
 });

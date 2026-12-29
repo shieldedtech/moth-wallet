@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadCardanoConfig, loadCardanoConfigOrReason } from '../../../src/cardano/config.js';
+import { loadCardanoConfig, loadCardanoConfigOrReason, loadCardanoSettings } from '../../../src/cardano/config.js';
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../../src');
 
@@ -84,6 +84,86 @@ describe('loadCardanoConfig', () => {
     await expect(loadCardanoConfig(broken, 'preview')).resolves.toMatchObject({
       network: 'Preview',
     });
+  });
+});
+
+describe('loadCardanoSettings', () => {
+  const ENV = [
+    'MOTH_BLOCKFROST_URL', 'MOTH_BLOCKFROST_URL_MAINNET', 'MOTH_BLOCKFROST_URL_PREPROD',
+    'MOTH_BLOCKFROST_PROJECT_ID', 'MOTH_BLOCKFROST_PROJECT_ID_MAINNET', 'MOTH_BLOCKFROST_PROJECT_ID_PREPROD',
+  ];
+  const clearEnv = () => { for (const key of ENV) delete process.env[key]; };
+  afterEach(clearEnv);
+
+  it('reports the default URL and no key when nothing is set', async () => {
+    clearEnv();
+    const { config, sources } = await loadCardanoSettings(storageOf({}), 'mainnet');
+    expect(config.blockfrostUrl).toContain('dmtr.host');
+    expect(sources).toEqual({ blockfrostUrl: { kind: 'default' }, blockfrostProjectId: null });
+  });
+
+  it('prefers the per-network URL and key over the shared ones', async () => {
+    clearEnv();
+    const { config, sources } = await loadCardanoSettings(storageOf({
+      'config/blockfrost-url': 'https://shared.example/api/v0',
+      'config/blockfrost-url-mainnet': 'https://cardano-mainnet.blockfrost.io/api/v0',
+      'config/blockfrost-project-id': 'shared-id',
+      'config/blockfrost-project-id-mainnet': 'mainnet-id',
+    }), 'mainnet');
+    expect(config.blockfrostUrl).toBe('https://cardano-mainnet.blockfrost.io/api/v0');
+    expect(config.blockfrostProjectId).toBe('mainnet-id');
+    expect(sources.blockfrostUrl).toEqual({ kind: 'config', key: 'blockfrost-url-mainnet' });
+    expect(sources.blockfrostProjectId).toEqual({ kind: 'config', key: 'blockfrost-project-id-mainnet' });
+  });
+
+  it('ignores another network\'s saved URL and falls back to the shared one', async () => {
+    clearEnv();
+    const { config, sources } = await loadCardanoSettings(storageOf({
+      'config/blockfrost-url-preprod': 'https://cardano-preprod.blockfrost.io/api/v0',
+      'config/blockfrost-url': 'https://shared.example/api/v0',
+    }), 'mainnet');
+    expect(config.blockfrostUrl).toBe('https://shared.example/api/v0');
+    expect(sources.blockfrostUrl).toEqual({ kind: 'config', key: 'blockfrost-url' });
+  });
+
+  it('names the environment variable that wins, per network first', async () => {
+    clearEnv();
+    process.env.MOTH_BLOCKFROST_URL = 'https://env-shared.example/api/v0';
+    process.env.MOTH_BLOCKFROST_URL_MAINNET = 'https://env-mainnet.example/api/v0';
+    const { config, sources } = await loadCardanoSettings(
+      storageOf({ 'config/blockfrost-url-mainnet': 'https://saved.example/api/v0' }),
+      'mainnet',
+    );
+    expect(config.blockfrostUrl).toBe('https://env-mainnet.example/api/v0');
+    expect(sources.blockfrostUrl).toEqual({ kind: 'env', name: 'MOTH_BLOCKFROST_URL_MAINNET' });
+  });
+
+  it('lets a flag override beat everything for the URL', async () => {
+    clearEnv();
+    process.env.MOTH_BLOCKFROST_URL_MAINNET = 'https://env-mainnet.example/api/v0';
+    const { config, sources } = await loadCardanoSettings(
+      storageOf({}), 'mainnet', { blockfrostUrl: 'https://flag.example/api/v0' },
+    );
+    expect(config.blockfrostUrl).toBe('https://flag.example/api/v0');
+    expect(sources.blockfrostUrl).toEqual({ kind: 'flag' });
+  });
+
+  it('treats an empty value as unset rather than as the value', async () => {
+    clearEnv();
+    process.env.MOTH_BLOCKFROST_URL_MAINNET = '';
+    process.env.MOTH_BLOCKFROST_PROJECT_ID_MAINNET = '';
+    const { sources } = await loadCardanoSettings(
+      storageOf({ 'config/blockfrost-project-id': 'shared-id' }), 'mainnet',
+    );
+    expect(sources.blockfrostUrl).toEqual({ kind: 'default' });
+    expect(sources.blockfrostProjectId).toEqual({ kind: 'config', key: 'blockfrost-project-id' });
+  });
+
+  it('refuses a per-network URL that breaks the https rule, like the shared one', async () => {
+    clearEnv();
+    await expect(loadCardanoSettings(
+      storageOf({ 'config/blockfrost-url-mainnet': 'http://192.168.1.10/api/v0' }), 'mainnet',
+    )).rejects.toThrow(/https:\/\//);
   });
 });
 
