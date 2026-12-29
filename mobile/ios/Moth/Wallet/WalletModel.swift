@@ -586,7 +586,15 @@ final class WalletModel: ObservableObject {
             // Face ID was dismissed; stay where we are. Logged, because a cancel leaves no other trace.
             DebugLog.write("canceled")
         } catch {
-            DebugLog.write("error \(error.localizedDescription)")
+            // The domain and code too: "Authentication failure." alone can't tell a rejected
+            // match from a lockout or a prompt iOS refused to show. The underlying error as
+            // well, where the wrapped LocalAuthentication or Keychain code usually is.
+            let ns = error as NSError
+            var line = "error \(error.localizedDescription) [\(ns.domain) \(ns.code)]"
+            if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+                line += " underlying [\(underlying.domain) \(underlying.code)]"
+            }
+            DebugLog.write(line)
             self.error = error.localizedDescription
         }
     }

@@ -11,6 +11,12 @@ final class SecurityTests: XCTestCase {
         app.launch()
         unlockOrCreate(app)
 
+        // Change protection only once the first sync is done, as ConnectorTests does before it
+        // switches network. On CI (run 49007218836) all three attempts to turn on "Face ID only"
+        // came while the wallet was still catching up: XCTest waited 24 s for the app to go idle,
+        // no Face ID sheet appeared, and each ended in "Authentication failure.".
+        XCTAssertTrue(app.staticTexts["Synced"].waitForExistence(timeout: 300), "first sync on preview done")
+
         app.tabBars.buttons["Settings"].tap()
         let perTransaction = app.switches["Face ID for every transaction"]
         XCTAssertTrue(perTransaction.waitForExistence(timeout: 10))
