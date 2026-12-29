@@ -26,6 +26,39 @@ export function blockfrostProjectIdEnv(cardanoNetwork: string): string {
 }
 
 /**
+ * Storage key for a network's Cardano API URL.
+ *
+ * Per network for the same reason as the project id: every provider serves
+ * each Cardano network at its own URL, so one shared URL is wrong for every
+ * network but one.
+ */
+export function blockfrostUrlKey(cardanoNetwork: string): string {
+  return `blockfrost-url-${cardanoNetwork.toLowerCase()}`;
+}
+
+/** Environment variable holding a network's Cardano API URL. */
+export function blockfrostUrlEnv(cardanoNetwork: string): string {
+  return `MOTH_BLOCKFROST_URL_${cardanoNetwork.toUpperCase()}`;
+}
+
+/** Where a Cardano setting's effective value came from. */
+export type CardanoSettingSource =
+  | { readonly kind: 'flag' }
+  | { readonly kind: 'env'; readonly name: string }
+  | { readonly kind: 'config'; readonly key: string }
+  | { readonly kind: 'default' };
+
+/** The resolved config, plus where its API URL and key came from. */
+export interface CardanoSettings {
+  readonly config: CardanoNetworkConfig;
+  readonly sources: {
+    readonly blockfrostUrl: CardanoSettingSource;
+    /** Null when no key is set anywhere. */
+    readonly blockfrostProjectId: CardanoSettingSource | null;
+  };
+}
+
+/**
  * Precedence for every Cardano setting: explicit override (a CLI flag), then
  * environment, then stored config, then the deployment default for whichever
  * Cardano network pairs with the Midnight one.
@@ -40,6 +73,19 @@ export async function loadCardanoConfig(
   midnightNetworkId: string,
   overrides: CardanoNetworkOverrides = {},
 ): Promise<CardanoNetworkConfig> {
+  return (await loadCardanoSettings(storage, midnightNetworkId, overrides)).config;
+}
+
+/**
+ * {@link loadCardanoConfig}, also saying where the API URL and key came from,
+ * so a settings screen can show what is in effect and why an edit there may
+ * not take: an environment variable outranks anything saved.
+ */
+export async function loadCardanoSettings(
+  storage: Pick<StorageAdapter, 'read'>,
+  midnightNetworkId: string,
+  overrides: CardanoNetworkOverrides = {},
+): Promise<CardanoSettings> {
   const decoder = new TextDecoder();
   const persisted = async (key: string): Promise<string | undefined> => {
     try {
@@ -50,31 +96,56 @@ export async function loadCardanoConfig(
     }
   };
 
+  type Step = { source: CardanoSettingSource; read: () => Promise<string | undefined> | string | undefined };
+  const env = (name: string): Step => ({ source: { kind: 'env', name }, read: () => process.env[name] });
+  const stored = (key: string): Step => ({ source: { kind: 'config', key }, read: () => persisted(key) });
+  const first = async (steps: Step[]): Promise<{ value: string; source: CardanoSettingSource } | null> => {
+    for (const step of steps) {
+      const value = await step.read();
+      if (value) return { value, source: step.source };
+    }
+    return null;
+  };
+
   // No cardano-network override, by design: the pairing is derived from the
   // Midnight network. See cardanoNetworkFor.
-  // Needed before resolution: the project id is looked up by Cardano network.
-  // Null here means this Midnight network has no counterpart, and
+  // Needed before resolution: the URL and project id are looked up by Cardano
+  // network. Null here means this Midnight network has no counterpart, and
   // resolveCardanoNetwork is what reports that.
   const cardanoNetwork = cardanoNetworkFor(midnightNetworkId) ?? '';
 
-  return resolveCardanoNetwork(midnightNetworkId, {
-    blockfrostUrl:
-      overrides.blockfrostUrl
-      ?? process.env.MOTH_BLOCKFROST_URL
-      ?? (await persisted('blockfrost-url')),
-    // Not overridable by flag anywhere: a credential passed as a flag is
-    // readable from the process list by any other user on the machine.
-    //
-    // Looked up per network first. The unsuffixed key and env var are kept as a
-    // fallback so a single-network setup made before this split keeps working.
-    blockfrostProjectId:
-      process.env[blockfrostProjectIdEnv(cardanoNetwork)]
-      ?? (await persisted(blockfrostProjectIdKey(cardanoNetwork)))
-      ?? process.env.MOTH_BLOCKFROST_PROJECT_ID
-      ?? (await persisted('blockfrost-project-id')),
+  // Looked up per network first, for both. The unsuffixed key and env var are
+  // kept as a fallback so a single-network setup made before the split keeps
+  // working.
+  const url = await first([
+    { source: { kind: 'flag' }, read: () => overrides.blockfrostUrl },
+    env(blockfrostUrlEnv(cardanoNetwork)),
+    stored(blockfrostUrlKey(cardanoNetwork)),
+    env('MOTH_BLOCKFROST_URL'),
+    stored('blockfrost-url'),
+  ]);
+  // Not overridable by flag anywhere: a credential passed as a flag is
+  // readable from the process list by any other user on the machine.
+  const projectId = await first([
+    env(blockfrostProjectIdEnv(cardanoNetwork)),
+    stored(blockfrostProjectIdKey(cardanoNetwork)),
+    env('MOTH_BLOCKFROST_PROJECT_ID'),
+    stored('blockfrost-project-id'),
+  ]);
+
+  const config = resolveCardanoNetwork(midnightNetworkId, {
+    blockfrostUrl: url?.value,
+    blockfrostProjectId: projectId?.value,
     cnightPolicyId: overrides.cnightPolicyId ?? (await persisted('cnight-policy-id')),
     cnightAssetName: overrides.cnightAssetName ?? (await persisted('cnight-asset-name')),
   });
+  return {
+    config,
+    sources: {
+      blockfrostUrl: url?.source ?? { kind: 'default' },
+      blockfrostProjectId: projectId?.source ?? null,
+    },
+  };
 }
 
 /**

@@ -17,8 +17,14 @@ import {
   DustRegistrationNotYetError,
   type SendRequest,
 } from '@shieldedtech/moth-wallet';
-import { loadCardanoConfig } from '@shieldedtech/moth-wallet/cardano/config';
-import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
+import {
+  blockfrostProjectIdKey,
+  blockfrostUrlKey,
+  loadCardanoSettings,
+  type CardanoSettings,
+} from '@shieldedtech/moth-wallet/cardano/config';
+import { cardanoNetworkFor } from '@shieldedtech/moth-wallet/cardano/network';
+import { cardanoSettingsView, type CardanoSettingsPatch } from './cardano-settings.js';
 import { syncedWalletStub } from './utils/synced-wallet-stub.js';
 import { useStackNavigator } from './navigation/index.js';
 import type { CompletedOnboarding, OnComplete, OnUnlock } from './navigation/index.js';
@@ -110,49 +116,73 @@ export function App({ networkId: networkIdProp }: AppProps) {
   // environment, so `moth config set cardano-network ...` reaches the TUI's
   // daemon without a restart of anything but this effect. Null until it loads,
   // and null if it throws — a bad override should cost Cardano, not the TUI.
-  const [cardanoConfig, setCardanoConfig] = useState<CardanoNetworkConfig | null>(null);
+  const [cardanoSettings, setCardanoSettings] = useState<CardanoSettings | null>(null);
+  // Why the settings could not be resolved, for the Network screen: a refused
+  // URL must stay visible and fixable there rather than only in the logs.
+  const [cardanoLoadError, setCardanoLoadError] = useState<string | null>(null);
+  const cardanoConfig = cardanoSettings?.config ?? null;
+  // `isCancelled` lets the effect drop a load that a network switch overtook.
+  const reloadCardano = useCallback(async (networkId: string, isCancelled: () => boolean = () => false) => {
+    try {
+      const settings = await loadCardanoSettings(storage, networkId);
+      if (isCancelled()) return;
+      setCardanoSettings(settings);
+      setCardanoLoadError(null);
+    } catch (err) {
+      if (isCancelled()) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setCardanoSettings(null);
+      setCardanoLoadError(msg);
+      // Expected on devnet/qanet/undeployed: those have no Cardano
+      // counterpart, so this is information, not a fault.
+      logs.info(`Cardano unavailable: ${msg}`);
+    }
+  }, [storage, logs.info]);
   useEffect(() => {
     if (!networkConfig) return;
     let cancelled = false;
-    loadCardanoConfig(storage, networkConfig.id)
-      .then((cfg) => {
-        if (cancelled) return;
-        setCardanoConfig(cfg);
-      })
-      .catch(err => {
-        if (cancelled) return;
-        setCardanoConfig(null);
-        // Expected on devnet/qanet/undeployed: those have no Cardano
-        // counterpart, so this is information, not a fault.
-        logs.info(`Cardano unavailable: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    void reloadCardano(networkConfig.id, () => cancelled);
     return () => { cancelled = true; };
-  }, [networkConfig?.id, storage, logs.warn]);
+  }, [networkConfig?.id, reloadCardano]);
 
   /**
    * Persist a Cardano setting to `~/.moth/config/<key>` — the same store the
    * CLI's `moth config set` writes and `daemon serve` reads, so the three
    * surfaces cannot end up pointed at different networks or tokens.
    *
+   * Saved under the current Cardano network's own key. A project id or URL
+   * serves one network only, and the old shared key is how a preprod key came
+   * to be sent to mainnet. The shared keys are still read as a fallback.
+   *
    * Reloads the resolved config afterwards rather than patching state locally:
    * `cardanoNetwork` changes what the whole config resolves to, and re-reading
    * is what keeps the displayed "follows <network>" line honest.
    */
   const saveCardanoSetting = useCallback(
-    async (patch: { blockfrostProjectId?: string }) => {
+    async (patch: CardanoSettingsPatch) => {
       const encoder = new TextEncoder();
+      const cardanoNetwork = networkConfig ? cardanoNetworkFor(networkConfig.id) : null;
+      if (!networkConfig || !cardanoNetwork) return;
       try {
         if (patch.blockfrostProjectId !== undefined) {
-          await storage.write('config/blockfrost-project-id', encoder.encode(patch.blockfrostProjectId));
+          await storage.write(
+            `config/${blockfrostProjectIdKey(cardanoNetwork)}`,
+            encoder.encode(patch.blockfrostProjectId),
+          );
         }
-        if (networkConfig) setCardanoConfig(await loadCardanoConfig(storage, networkConfig.id));
+        if (patch.blockfrostUrl === null) {
+          await storage.delete(`config/${blockfrostUrlKey(cardanoNetwork)}`);
+        } else if (patch.blockfrostUrl !== undefined) {
+          await storage.write(`config/${blockfrostUrlKey(cardanoNetwork)}`, encoder.encode(patch.blockfrostUrl));
+        }
+        await reloadCardano(networkConfig.id);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         // Never log the patch itself — it may carry the project id.
         logs.error(`Could not save Cardano settings: ${msg}`);
       }
     },
-    [storage, networkConfig?.id, logs.error],
+    [storage, networkConfig?.id, logs.error, reloadCardano],
   );
 
   useDaemonHost({
@@ -840,13 +870,10 @@ export function App({ networkId: networkIdProp }: AppProps) {
         }}
         renderNetwork={(onBack) => (
           <Network network={network}
-            cardano={{
-              // Null when this Midnight network has no Cardano counterpart —
-              // devnet, qanet, undeployed. The row says so rather than naming
-              // a testnet nothing will read.
-              effectiveNetwork: cardanoConfig?.network ?? null,
-              blockfrostProjectIdSet: Boolean(cardanoConfig?.blockfrostProjectId),
-            }}
+            // effectiveNetwork is null when this Midnight network has no
+            // Cardano counterpart — devnet, qanet, undeployed. The row says so
+            // rather than naming a testnet nothing will read.
+            cardano={cardanoSettingsView(network.id, cardanoSettings, cardanoLoadError)}
             onSaveCardano={(patch) => { void saveCardanoSetting(patch); }}
             onSwitch={(id) => {
               void connectNetwork(id).then(() => {
