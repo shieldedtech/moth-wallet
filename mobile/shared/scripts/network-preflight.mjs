@@ -7,7 +7,9 @@
 // For each network: the indexer answers a block query and its newest block is recent (a
 // stalled indexer leaves a wallet "syncing" forever), and the node reports peers and is not
 // catching up itself. Endpoints come from core's DEFAULT_NETWORKS, so build core first.
-// Exits 1 when any check still fails after a few attempts.
+// Exits 1 when an indexer check still fails after a few attempts. A node failure is only a
+// warning: the tests sync through the indexer and never submit, and some public RPC
+// endpoints refuse unlisted callers (preprod answers 403), which says nothing about them.
 
 import { DEFAULT_NETWORKS } from '@shieldedtech/moth-wallet/types/network';
 
@@ -70,17 +72,20 @@ if (unknown.length > 0) {
 let failed = 0;
 for (const id of networks) {
   const config = DEFAULT_NETWORKS[id];
-  for (const [label, check, url] of [
-    ['indexer', checkIndexer, config.indexerUrl],
-    ['node', checkNode, config.nodeUrl],
+  for (const [label, check, url, required] of [
+    ['indexer', checkIndexer, config.indexerUrl, true],
+    ['node', checkNode, config.nodeUrl, false],
   ]) {
     const result = await withRetries(check, url);
     if (result.ok) {
       console.log(`ok   ${id} ${label}: ${result.detail} (${url})`);
-    } else {
+    } else if (required) {
       failed += 1;
       const message = `${id} ${label} unavailable: ${result.detail} (${url})`;
       console.log(onActions ? `::error title=Public network down::${message}` : `FAIL ${message}`);
+    } else {
+      const message = `${id} ${label} unavailable: ${result.detail} (${url}); the UI tests don't use it`;
+      console.log(onActions ? `::warning title=Public node unreachable::${message}` : `WARN ${message}`);
     }
   }
 }

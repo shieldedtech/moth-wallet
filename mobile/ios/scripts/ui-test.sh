@@ -4,6 +4,7 @@
 #
 #   SIMULATOR="iPhone 17 Pro" scripts/ui-test.sh    (default: the first available iPhone)
 #   SIMULATOR="iPhone 17 Pro" SIMULATOR_OS=26.2 scripts/ui-test.sh    (that device on iOS 26.2 only)
+#   scripts/ui-test.sh --resolve-only    (find the simulator and stop: CI's early check)
 #
 # Without SIMULATOR_OS the newest iOS runtime wins, so a new runner image can change the
 # simulator under the tests. CI sets both, and a missing pair fails here instead of later.
@@ -27,6 +28,7 @@ for r in runtimes:
 sys.exit('no available simulator ' + (want or 'iPhone') + (' on iOS ' + want_os if want_os else ''))" \
   "${SIMULATOR:-}" "${SIMULATOR_OS:-}")
 echo "simulator: ${SIMULATOR:-first iPhone} on iOS ${SIMULATOR_OS:-newest} ($SIM)"
+[ "${1:-}" = "--resolve-only" ] && exit 0
 
 xcrun simctl boot "$SIM" 2>/dev/null || true
 xcrun simctl bootstatus "$SIM" -b >/dev/null

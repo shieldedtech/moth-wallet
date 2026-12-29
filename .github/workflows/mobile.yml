@@ -25,8 +25,10 @@ permissions:
 
 # A pull request's newer push supersedes its older run. On main, every merge gets its own
 # run: cancelling there left about half of main's commits with no mobile result at all.
+# Keyed on the commit there, not the ref: with one group per ref, a third push still
+# replaces the second while it waits behind the first, cancel-in-progress or not.
 concurrency:
-  group: mobile-${{ github.ref }}
+  group: mobile-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -98,6 +100,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
+      # Before any build: if the image no longer has the pinned simulator, fail in seconds
+      # rather than after half an hour of building for it.
+      - name: Resolve simulator
+        run: scripts/ui-test.sh --resolve-only
 
       - name: Enable Corepack
         working-directory: .
@@ -306,9 +313,11 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       # Like the iOS tests, these sync a fresh wallet on a public network; see the iOS job.
+      # Only preprod: the Android app is hard-wired to it (WalletModel.kt), so a preview
+      # outage says nothing about these tests.
       - name: Check public networks
         working-directory: .
-        run: node mobile/shared/scripts/network-preflight.mjs
+        run: node mobile/shared/scripts/network-preflight.mjs preprod
 
       # Sets up an API 36 x86_64 emulator with a PIN and fingerprint, then runs the tests on it.
       - name: UI tests
@@ -319,7 +328,7 @@ jobs:
         if: failure() && steps.ui-tests.outcome == 'failure'
         continue-on-error: true
         working-directory: .
-        run: node mobile/shared/scripts/network-preflight.mjs
+        run: node mobile/shared/scripts/network-preflight.mjs preprod
 
       # Screenshot and Gradle reports per failed class, logcat and the emulator log.
       - name: Upload UI test results
