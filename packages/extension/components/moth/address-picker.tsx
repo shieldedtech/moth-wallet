@@ -6,12 +6,46 @@
 import { useState } from 'react';
 import { BookUser } from 'lucide-react';
 import { t } from '../../lib/i18n';
+import { cn } from '../../lib/ui/cn';
 import { addressKindLabel, type AddressKind } from '../../lib/ui/address';
 import type { AddressBookEntry } from '../../lib/background/address-book';
-import { Input } from '../ui/input';
+import { Input, type InputProps } from '../ui/input';
 import { DialogShell } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { truncateAddress } from './token';
+
+/**
+ * An input with a Paste button inside its right edge, for fields that take a
+ * long address nobody types by hand. `onPasted` receives the trimmed clipboard
+ * text; typing still goes through `onChange`.
+ */
+export function PasteInput({
+  onPasted,
+  className,
+  ...props
+}: InputProps & { onPasted: (text: string) => void }) {
+  const paste = async () => {
+    try {
+      onPasted((await navigator.clipboard.readText()).trim());
+    } catch (error) {
+      // A refused read raises no UI of its own, so report it rather than leave
+      // the button looking dead. The field is untouched; Ctrl+V still works.
+      console.warn('Clipboard read denied; Paste unavailable:', error);
+    }
+  };
+  return (
+    <div className="relative">
+      <Input {...props} className={cn('pr-16', className)} />
+      <button
+        type="button"
+        onClick={() => void paste()}
+        className="absolute right-4 top-1/2 -translate-y-1/2 cursor-pointer border-0 bg-transparent text-[13px] font-semibold text-link"
+      >
+        {t('addressBook_paste')}
+      </button>
+    </div>
+  );
+}
 
 export function AddressPicker({
   kind,
@@ -37,37 +71,18 @@ export function AddressPicker({
   const matching = entries.filter((e) => e.kind === kind);
   const matched = matching.find((e) => e.address.trim() === value.trim());
 
-  const paste = async () => {
-    try {
-      onChange((await navigator.clipboard.readText()).trim());
-    } catch (error) {
-      // A refused read raises no UI of its own, so report it rather than leave
-      // the button looking dead. The field is untouched; Ctrl+V still works.
-      console.warn('Clipboard read denied; Paste unavailable:', error);
-    }
-  };
-
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="relative">
-        <Input
-          mono
-          invalid={invalid}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          aria-label={ariaLabel}
-          autoFocus={autoFocus}
-          className="pr-16"
-        />
-        <button
-          type="button"
-          onClick={() => void paste()}
-          className="absolute right-4 top-1/2 -translate-y-1/2 cursor-pointer border-0 bg-transparent text-[13px] font-semibold text-link"
-        >
-          {t('addressBook_paste')}
-        </button>
-      </div>
+      <PasteInput
+        mono
+        invalid={invalid}
+        value={value}
+        onPasted={onChange}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        autoFocus={autoFocus}
+      />
       <div className="flex min-h-[18px] items-center justify-between gap-2">
         {matched ? (
           <span className="truncate text-[12.5px] text-success">✓ {matched.name}</span>

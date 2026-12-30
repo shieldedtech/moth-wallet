@@ -17,6 +17,7 @@ import { NoteCard } from '../moth/note-card';
 import { DetailCard, StatusHero } from '../moth/status';
 import { DustMeterCard } from '../moth/dust';
 import { nativeAssetLabelsForNetwork } from '../../lib/ui/token-labels';
+import { PasteInput } from '../moth/address-picker';
 import { truncateAddress } from '../moth/token';
 import { DUST_DENOMINATION } from '@shieldedtech/moth-wallet/wallet/balance-format';
 import { Button } from '../ui/button';
@@ -518,9 +519,10 @@ export function Cardano({
         <PanelHeader title={t('cardano_sendTitle')} onBack={() => setMode({ kind: 'overview' })} />
         <label className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">{t('cardano_sendTo')}</span>
-          <Input
+          <PasteInput
             value={sendTo}
             placeholder={t('cardano_sendToPlaceholder')}
+            onPasted={(text) => { setSendTo(text); setSendError(null); }}
             onChange={(e) => { setSendTo(e.target.value); setSendError(null); }}
           />
         </label>
@@ -1021,9 +1023,13 @@ export function Cardano({
 
         <label className="flex flex-col gap-1.5 pt-2">
           <span className="text-sm font-medium">{t('cardano_receiverLabel')}</span>
-          <Input
+          <PasteInput
             value={receiver}
             placeholder={t('cardano_receiverPlaceholder')}
+            onPasted={(text) => {
+              setReceiver(text);
+              setReceiverError(null);
+            }}
             onChange={(e) => {
               setReceiver(e.target.value);
               setReceiverError(null);
