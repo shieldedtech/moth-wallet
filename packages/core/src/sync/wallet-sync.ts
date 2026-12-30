@@ -6,10 +6,6 @@
 
 import * as Rx from 'rxjs';
 import {WalletFacade, type DefaultConfiguration, type FacadeState} from '@midnightntwrk/wallet-sdk/facade';
-import {
-  makeDefaultSubmissionService,
-  type SubmissionService,
-} from '@midnightntwrk/wallet-sdk/capabilities/submission';
 import {CustomForkingShieldedWallet, ShieldedWallet} from '@midnightntwrk/wallet-sdk/shielded';
 import {V1Builder} from '@midnightntwrk/wallet-sdk/shielded/v1';
 import {V2Builder, Migration as ShieldedMigration} from '@midnightntwrk/wallet-sdk/shielded/v2';
@@ -31,6 +27,7 @@ import {dustProgressFor, overallSyncProgress, type DustPassPosition, type SubWal
 import {partsToSeed, preSeedPlan, birthdayAdmits, type SeedablePart} from './preseed-parts.js';
 import {dustHistoryBefore} from './dust-history.js';
 import {makeTransactionLifecycleService} from './transaction-lifecycle.js';
+import {makeSubmittedOnlySubmissionService} from './submission-service.js';
 import {notifyOnSubmissionVerdicts} from './history-notify.js';
 import {dustAddressForSeed} from '../wallet/address.js';
 import {IndexerClient} from '../network/indexer-client.js';
@@ -39,33 +36,6 @@ import type {WalletKeys} from './operations.js';
 // Re-exported so existing importers (core/browser barrels, CLI/TUI) keep working;
 // the definitions live in the WASM-free ../types/tokens module.
 export {NIGHT_TOKEN_ID, formatNight};
-
-/**
- * A submission service that resolves as soon as the transaction is accepted
- * into the pool ('Submitted'), rather than blocking until 'Finalized' like the
- * SDK default.
- *
- * `WalletFacade.submitTransaction` always asks its submission service for
- * 'Finalized', so a send blocks the whole round-trip on block finalization
- * (12–60s+). In the extension that round-trip is a Chrome MV3 runtime message,
- * whose port can't outlive that wait — it closes, the UI sees "No response",
- * and shows a failure even though the transaction was submitted fine and lands.
- *
- * What matters for the send flow is that the transaction reached the pool;
- * inclusion/finalization is reflected afterwards through normal sync and tx
- * history. So we hand the facade a service that ignores the requested level and
- * always resolves at 'Submitted'. The facade still records the pending
- * transaction around this call (optimistic balances) and reverts it if
- * submission is rejected.
- */
-function makeSubmittedOnlySubmissionService(relayURL: URL): SubmissionService<FinalizedTx> {
-  const inner = makeDefaultSubmissionService<FinalizedTx>({relayURL});
-  return {
-    submitTransaction: ((tx: FinalizedTx) =>
-      inner.submitTransaction(tx, 'Submitted')) as SubmissionService<FinalizedTx>['submitTransaction'],
-    close: () => inner.close(),
-  };
-}
 
 /**
  * WebSocket polyfill for Node.js (wallet SDK assumes browser WebSocket).
@@ -690,9 +660,7 @@ export async function startWalletSync(
     // The SDK defaults to a proof server. Supply the service explicitly so WASM
     // mode, and the browser's in-worker prover, route by protocol version too.
     provingService: (cfg) => createWalletProvingService(prover, cfg.forks),
-    // Resolve submissions at 'Submitted' instead of the default 'Finalized' so a
-    // send doesn't block its message round-trip on finalization — see
-    // makeSubmittedOnlySubmissionService.
+    // Resolves at 'Submitted' and bounds the wait for the node; see makeSubmittedOnlySubmissionService.
     submissionService: (cfg) => makeSubmittedOnlySubmissionService(cfg.relayURL),
     // Seeded with the records the last session saved, so the coins its
     // transactions booked are released if they failed while it was down.
