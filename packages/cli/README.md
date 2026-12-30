@@ -55,7 +55,7 @@ moth tui
 
 | Group | Commands |
 | --- | --- |
-| Wallet | `wallet generate`, `wallet import`, `wallet list`, `wallet use`, `wallet remove` |
+| Wallet | `wallet generate`, `wallet import`, `wallet list`, `wallet use`, `wallet change-passphrase`, `wallet remove` |
 | Tokens | `balance`, `transfer [amount]`, `transfer batch <file>`, `airdrop` |
 | Contracts | `deploy`, `call`, `state`, `mint`, `maintenance insert-vk`, `maintenance insert-vks-batch` |
 | DUST | `dust register`, `dust deregister`, `dust status` |

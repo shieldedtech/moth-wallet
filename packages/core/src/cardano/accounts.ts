@@ -308,17 +308,91 @@ export async function resolveCardanoAccountKey(
   if (passphrase === undefined) {
     throw new InvalidInputError('The wallet passphrase is required to unlock an imported Cardano account.');
   }
+  return { mnemonic: await decryptKeystore(reviveKeystore(data), passphrase), accountIndex: 0 };
+}
+
+/** Parse a stored keystore. JSON turns the byte arrays into plain objects; the
+ *  same revival the wallet keystore reader does. */
+function reviveKeystore(data: Uint8Array): EncryptedKeystore {
   const stored = JSON.parse(decoder.decode(data)) as EncryptedKeystore;
-  const keystore: EncryptedKeystore = {
+  return {
     ...stored,
-    // JSON turns the byte arrays into plain objects; the same revival the
-    // wallet keystore reader does.
     salt: new Uint8Array(Object.values(stored.salt)),
     nonce: new Uint8Array(Object.values(stored.nonce)),
     ciphertext: new Uint8Array(Object.values(stored.ciphertext)),
     tag: new Uint8Array(Object.values(stored.tag)),
   };
-  return { mnemonic: await decryptKeystore(keystore, passphrase), accountIndex: 0 };
+}
+
+/** One imported account's keystore, ready to be swapped to a new passphrase. */
+export interface CardanoKeystoreRewrite {
+  readonly key: string;
+  /** The bytes stored now, for putting back if a later write fails. */
+  readonly previous: Uint8Array;
+  readonly next: Uint8Array;
+}
+
+export interface CardanoRekeyPlan {
+  readonly rewrites: readonly CardanoKeystoreRewrite[];
+  /** Imported accounts already under the new passphrase (an interrupted change, re-run). */
+  readonly alreadyCurrent: readonly CardanoAccountRecord[];
+  /**
+   * Imported accounts whose phrase opens under neither passphrase. Import never
+   * checked the passphrase it was given against the wallet's, so one can sit
+   * under a different secret. Those are left exactly as they are: they did not
+   * unlock with the wallet passphrase before the change either.
+   */
+  readonly untouched: readonly CardanoAccountRecord[];
+}
+
+/**
+ * Work out, without writing anything, how every imported account's keystore
+ * moves from `current` to `next`. Decrypting and re-encrypting everything up
+ * front means a wrong passphrase or an unreadable file fails before any byte on
+ * disk changes; the caller then applies `rewrites`.
+ */
+export async function planCardanoRekey(
+  storage: Pick<StorageAdapter, 'read'>,
+  walletName: string,
+  current: string,
+  next: string,
+): Promise<CardanoRekeyPlan> {
+  const { accounts } = await readState(storage, walletName);
+  const rewrites: CardanoKeystoreRewrite[] = [];
+  const alreadyCurrent: CardanoAccountRecord[] = [];
+  const untouched: CardanoAccountRecord[] = [];
+  for (const account of accounts) {
+    if (account.kind !== 'imported') continue;
+    assertSafeId(account.id);
+    const key = keystoreKey(walletName, account.id);
+    const data = await storage.read(key);
+    if (!data) {
+      untouched.push(account);
+      continue;
+    }
+    let keystore: EncryptedKeystore;
+    try {
+      keystore = reviveKeystore(data);
+    } catch {
+      untouched.push(account);
+      continue;
+    }
+    let phrase: string;
+    try {
+      phrase = await decryptKeystore(keystore, current);
+    } catch {
+      try {
+        await decryptKeystore(keystore, next);
+        alreadyCurrent.push(account);
+      } catch {
+        untouched.push(account);
+      }
+      continue;
+    }
+    const reencrypted = await encryptKeystore(phrase, next);
+    rewrites.push({ key, previous: data, next: encoder.encode(JSON.stringify(reencrypted)) });
+  }
+  return { rewrites, alreadyCurrent, untouched };
 }
 
 /**

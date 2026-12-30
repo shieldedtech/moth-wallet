@@ -63,6 +63,7 @@ Every command accepts these. Defaults shown.
 | `moth wallet list` | List all configured wallets in `~/.moth/wallets/`. |
 | `moth wallet address --name <n>` | Print a wallet's receive addresses — NIGHT external, DUST, and shielded (zswap) — for every network. Unlocks the keystore but runs fully offline (no sync). |
 | `moth wallet use [<name>]` | Switch the active wallet. |
+| `moth wallet change-passphrase [--wallet <n>]` | Re-encrypt the wallet keystore and every imported Cardano account's phrase under a new passphrase. Current passphrase from `MOTH_PASSPHRASE` or a prompt; new one from `MOTH_NEW_PASSPHRASE` or two prompts; at least 8 characters. Offline; a running daemon is unaffected and needs the new passphrase on its next start. Writes nothing unless everything decrypted; an imported account that does not open with the current passphrase is reported and left as it was. |
 | `moth wallet remove [<name>] [--yes]` | Delete a wallet. Requires `--yes` for non-interactive use. See [Wallet lifecycle](#wallet-lifecycle) below for what this touches on disk. |
 | `moth wallet status` | Daemon-mode read verb. Returns sync progress + balances from the running TUI / `daemon serve`. Fast — no resync. Errors out if no daemon is hosting the named wallet. |
 

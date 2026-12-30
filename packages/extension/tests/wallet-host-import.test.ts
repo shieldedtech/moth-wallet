@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // it was handed, and keeps the two core calls distinct: `import` runs the
 // BIP-39 checksum, `importFromSeed` shape-checks the hex.
 
-const { walletsImport, importFromSeed, exportPhrase, exportSeedHex } = vi.hoisted(() => ({
+const { walletsImport, importFromSeed, exportPhrase, exportSeedHex, changePassphrase } = vi.hoisted(() => ({
+  changePassphrase: vi.fn(),
   walletsImport: vi.fn(),
   importFromSeed: vi.fn(),
   exportPhrase: vi.fn(),
@@ -19,7 +20,7 @@ const { walletsImport, importFromSeed, exportPhrase, exportSeedHex } = vi.hoiste
 
 vi.mock('@shieldedtech/moth-browser', () => ({
   createMothBrowser: () => ({
-    wallets: { import: walletsImport, importFromSeed, exportPhrase, exportSeedHex },
+    wallets: { import: walletsImport, importFromSeed, exportPhrase, exportSeedHex, changePassphrase },
   }),
   deriveShieldedPublicKeys: vi.fn(),
   startWalletSync: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock('@shieldedtech/moth-browser', () => ({
   EMPTY_COINS: {},
 }));
 
-import { walletImport, walletExportPhrase } from '../lib/offscreen/wallet-host';
+import { walletImport, walletExportPhrase, walletChangePassphrase } from '../lib/offscreen/wallet-host';
 
 const SEED = 'ab'.repeat(32);
 
@@ -114,5 +115,25 @@ describe('offscreen walletExportPhrase reveals the artifact asked for', () => {
     // and neither is handed session key material.
     await walletExportPhrase('Account-1', 'pw', 'preview', 'seed');
     expect(exportSeedHex).toHaveBeenCalledWith('Account-1', 'pw');
+  });
+});
+
+describe('offscreen walletChangePassphrase', () => {
+  beforeEach(() => {
+    changePassphrase.mockReset();
+  });
+
+  it('hands both passwords to core in order and returns its result', async () => {
+    const result = { cardanoReencrypted: 1, cardanoUntouched: [] };
+    changePassphrase.mockResolvedValue(result);
+    await expect(walletChangePassphrase('Account-1', 'old password', 'new password', 'preview')).resolves.toEqual(result);
+    expect(changePassphrase).toHaveBeenCalledWith('Account-1', 'old password', 'new password');
+  });
+
+  it('passes a wrong-password rejection through for the dialog to recognise', async () => {
+    changePassphrase.mockRejectedValue(new Error('Decryption failed: invalid passphrase or corrupted keystore'));
+    await expect(walletChangePassphrase('Account-1', 'nope', 'new password', 'preview')).rejects.toThrow(
+      'Decryption failed',
+    );
   });
 });

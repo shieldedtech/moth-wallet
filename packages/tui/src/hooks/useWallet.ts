@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { WalletManager, type WalletInfo, type UnlockedWallet, type StorageAdapter, type WalletAddresses, type WalletKeys , chainTip, DEFAULT_NETWORKS, deriveAllAddressesFromSeed, mnemonicToSeed} from '@shieldedtech/moth-wallet';
+import { WalletManager, type WalletInfo, type UnlockedWallet, type StorageAdapter, type WalletAddresses, type WalletKeys, type ChangePassphraseResult, chainTip, DEFAULT_NETWORKS, deriveAllAddressesFromSeed, mnemonicToSeed} from '@shieldedtech/moth-wallet';
 import { dustAddressBytes } from '@shieldedtech/moth-wallet/cardano/receiver';
 import { unlockImportedCardanoPhrases } from '@shieldedtech/moth-wallet/cardano/accounts';
 import type { WalletState } from '../types.js';
@@ -209,6 +209,18 @@ export function useWallet(storage: StorageAdapter) {
     [manager],
   );
 
+  /**
+   * Move a wallet, and its imported Cardano accounts, to a new passphrase.
+   * The session cache holds decrypted material and never the passphrase, so an
+   * unlocked wallet needs nothing refreshed and stays unlocked.
+   */
+  const changePassphrase = useCallback(
+    async (name: string, current: string, next: string): Promise<ChangePassphraseResult> => {
+      return manager.changePassphrase(name, current, next);
+    },
+    [manager],
+  );
+
   // Daemon write verbs read the typed key bundle. The raw seedHex
   // never escapes walletManager.unlock — see D-KM-3.
   const getActiveWalletKeys = useCallback((): WalletKeys | null => {
@@ -268,6 +280,7 @@ export function useWallet(storage: StorageAdapter) {
     switchWallet,
     removeWallet,
     exportPhrase,
+    changePassphrase,
     refresh,
     manager,
   };

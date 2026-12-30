@@ -1,16 +1,29 @@
 import type { StorageAdapter } from '../storage/adapter.js';
 import type { WalletInfo, UnlockedWallet, DerivedKeys, WalletAddresses, AddressEncoding } from '../types/wallet.js';
-import { WalletError } from '../types/errors.js';
+import { InvalidInputError, WalletError } from '../types/errors.js';
 import { generateMnemonic24, validateMnemonic, mnemonicToSeed, hexSeedToUint8Array } from './mnemonic.js';
 import { assertHexSeed } from './hex-seed.js';
 import type { BackupKind } from '../types/wallet.js';
 import { encryptKeystore, decryptKeystore, keystoreNeedsUpgrade, type EncryptedKeystore } from './keystore.js';
+import { MIN_PASSPHRASE_LENGTH } from './passphrase-policy.js';
+import { planCardanoRekey } from '../cardano/accounts.js';
 import { deriveAllAddressesFromSeed, deriveRawKeys, Roles } from './address.js';
 import { deriveWalletKeys, type WalletKeys } from '../sync/operations.js';
 import { removeWalletSyncArtifacts } from '../sync/wallet-sync.js';
 import { canonicalNetworkId } from '../types/network.js';
 
 const CONFIG_KEY = 'config.json';
+
+/** What a passphrase change did beyond the wallet's own keystore. */
+export interface ChangePassphraseResult {
+  /** Imported Cardano accounts now under the new passphrase. */
+  readonly cardanoReencrypted: number;
+  /**
+   * Imported Cardano accounts left as they were because their phrase did not
+   * open with the current passphrase (they were imported under another one).
+   */
+  readonly cardanoUntouched: readonly { readonly id: string; readonly label: string }[];
+}
 
 interface WalletConfig {
   activeWallet: string | null;
@@ -593,6 +606,74 @@ export class WalletManager {
     const decrypted = await decryptKeystore(restored, passphrase);
     if (decrypted.startsWith('seed:')) return { kind: 'seed', value: decrypted.slice(5) };
     return { kind: 'mnemonic', value: decrypted };
+  }
+
+  /**
+   * Change the passphrase a wallet is encrypted under.
+   *
+   * Every secret held under the old passphrase moves together: the wallet's own
+   * keystore and the phrase of each imported Cardano account. Leaving the latter
+   * behind would make those accounts vanish silently at the next unlock, because
+   * the unlock helpers skip an imported account they cannot decrypt.
+   *
+   * Nothing is written until everything has decrypted and re-encrypted, so a
+   * wrong passphrase or an unreadable file changes nothing. Storage has no
+   * multi-key transaction, so the writes are ordered for recovery instead:
+   * Cardano keystores first, the wallet keystore last. A write that fails puts
+   * back what was already written. A process that dies between writes leaves the
+   * wallet on the old passphrase with some imported accounts on the new one, and
+   * running the same change again finishes it: accounts already on the new
+   * passphrase are recognised and kept.
+   *
+   * Sessions are unaffected. No surface keeps the passphrase or a key derived
+   * from it after unlock, so an unlocked wallet stays unlocked and the new
+   * passphrase applies from the next unlock.
+   */
+  async changePassphrase(
+    name: string,
+    currentPassphrase: string,
+    newPassphrase: string,
+  ): Promise<ChangePassphraseResult> {
+    this.validateName(name);
+    if (newPassphrase.length < MIN_PASSPHRASE_LENGTH) {
+      throw new InvalidInputError(
+        `The new passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`,
+      );
+    }
+    if (newPassphrase === currentPassphrase) {
+      throw new InvalidInputError('The new passphrase is the same as the current one.');
+    }
+
+    // Verifies the current passphrase (a wrong one throws decryptKeystore's
+    // error, which every surface already recognises) and validates the file.
+    const decrypted = await this.openKeystore(name, currentPassphrase);
+    const walletBlob = encoder.encode(
+      JSON.stringify(await encryptKeystore(decrypted, newPassphrase)),
+    );
+    const plan = await planCardanoRekey(this.storage, name, currentPassphrase, newPassphrase);
+
+    const written: { key: string; previous: Uint8Array }[] = [];
+    try {
+      for (const rewrite of plan.rewrites) {
+        await this.storage.write(rewrite.key, rewrite.next);
+        written.push(rewrite);
+      }
+      await this.storage.write(walletKey(name), walletBlob);
+    } catch (err) {
+      for (const { key, previous } of written.reverse()) {
+        await this.storage.write(key, previous).catch(() => {});
+      }
+      throw new WalletError(
+        'WALLET_ERROR',
+        `Could not save the new passphrase; "${name}" still opens with the current one.`,
+        err,
+      );
+    }
+
+    return {
+      cardanoReencrypted: plan.rewrites.length + plan.alreadyCurrent.length,
+      cardanoUntouched: plan.untouched.map(({ id, label }) => ({ id, label })),
+    };
   }
 
   async remove(name: string): Promise<void> {

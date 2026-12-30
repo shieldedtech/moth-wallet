@@ -70,3 +70,50 @@ function promptPassphraseHidden(prompt: string): Promise<string> {
     process.stdin.on('data', onData);
   });
 }
+
+export const NEW_PASSPHRASE_ENV_VAR = 'MOTH_NEW_PASSPHRASE';
+
+interface NewPassphraseSources {
+  readonly env: NodeJS.ProcessEnv;
+  readonly isTTY: boolean;
+  readonly prompt: (text: string) => Promise<string>;
+}
+
+/**
+ * The passphrase a wallet is moving to, for `wallet change-passphrase`.
+ *
+ * A separate variable from MOTH_PASSPHRASE, which keeps meaning the passphrase
+ * that opens the wallet now: with one variable both prompts would get the same
+ * value. Typed input is asked for twice, because a typo here locks the user out
+ * of their own wallet; a value from the environment was written down by a
+ * script and is taken as given.
+ */
+export async function resolveNewPassphrase(
+  minLength: number,
+  { env, isTTY, prompt }: NewPassphraseSources = {
+    env: process.env,
+    isTTY: Boolean(process.stdin.isTTY),
+    prompt: promptPassphraseHidden,
+  },
+): Promise<string> {
+  const fromEnv = env[NEW_PASSPHRASE_ENV_VAR];
+  if (fromEnv) return fromEnv;
+
+  if (!isTTY) {
+    throw new WalletError(
+      'INVALID_INPUT',
+      `No new passphrase provided. Set ${NEW_PASSPHRASE_ENV_VAR} for non-interactive use.`,
+    );
+  }
+
+  const first = await prompt('New passphrase: ');
+  // Checked before the confirmation so nobody types a too-short one twice.
+  if (first.length < minLength) {
+    throw new WalletError('INVALID_INPUT', `The new passphrase must be at least ${minLength} characters.`);
+  }
+  const second = await prompt('Confirm new passphrase: ');
+  if (second !== first) {
+    throw new WalletError('INVALID_INPUT', 'The passphrases do not match. Nothing was changed.');
+  }
+  return first;
+}

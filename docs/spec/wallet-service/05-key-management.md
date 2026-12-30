@@ -166,7 +166,7 @@ We are at stage 1. D-KM-3 landed on 2026-06-21. Every advancement past stage 1 n
 
 2. **Keystore versioning**: the current keystore JSON has no explicit version field. When we eventually change the on-disk layout (e.g., to support multiple derivations per file for multi-account wallets), we need a version field and a migration path. File `KEYSTORE-FORMAT.md` once this matters.
 
-3. **Passphrase rotation**: today there's no `moth wallet change-passphrase`. For a long-running daemon this is a real ops concern — passphrases compromised over time, operator turnover, etc. The mechanic itself is straightforward (decrypt with old, re-encrypt with new), but we need a clean offline path that doesn't require the daemon to be running.
+3. **Resolved (2026-12-30)**: passphrase rotation. `moth wallet change-passphrase` (also the TUI Keys screen and the extension's Accounts menu) runs offline through `WalletManager.changePassphrase`: it decrypts the wallet keystore and each imported Cardano phrase with the old passphrase, re-encrypts all of them, and only then writes, Cardano keystores first and the wallet keystore last, putting back what it wrote if a write fails. A run interrupted between writes is finished by running it again. A daemon holds no passphrase after unlock, so it keeps running and needs the new one on its next start.
 
 4. **Recovery**: if the daemon's host dies, the keystore + mnemonic on a backup get the operator back in. For multi-tenant deployments (D-KM-5), recovery is the hardest problem — how do users prove ownership without keys, especially if the custodian itself loses access? Punted to [08-multi-tenant-roadmap.md](./08-multi-tenant-roadmap.md).
 

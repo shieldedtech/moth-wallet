@@ -32,6 +32,8 @@ The English catalog (`messages/`) is the source of truth. Shipped locales live i
     — DUST register/deregister consequences
   - `dust_receiverHint`, `dust_receiverInvalid`, `dust_addressLabel` — where funds go / address validity
   - `addressBook_detected`, `addressBook_notMidnight`, `addressBook_autoRecognized` — address validity
+  - `accounts_changePassword*` — changing an account's password: what moves, what was
+    left behind and that nothing changed on failure. English in every locale for now.
   - `status_provingLocal`, `status_provingLocalDetail`, `status_pendingLocalTime` — prover
     guidance (where proving runs, how long local proving takes). The `status_*` chrome
     keys around them (elapsed clock, background-banner labels) are AI-assisted drafts.

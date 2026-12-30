@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import TextInput from 'ink-text-input';
-import type { WalletInfo } from '@shieldedtech/moth-wallet';
+import type { ChangePassphraseResult, WalletInfo } from '@shieldedtech/moth-wallet';
 import { SectionHeader } from '../components/SectionHeader.js';
 import { HelpFooter, type HelpHint } from '../components/HelpFooter.js';
 import {
@@ -12,6 +12,14 @@ import {
   type RevealedSecret,
   type RevealView,
 } from './reveal-view.js';
+import {
+  changeErrorMessage,
+  changeSummary,
+  confirmationProblem,
+  newPassphraseProblem,
+  stepAfterError,
+  type ChangeStep,
+} from './change-passphrase-view.js';
 
 interface KeysProps {
   wallets: WalletInfo[];
@@ -30,15 +38,17 @@ interface KeysProps {
    * unlocked session — see the reveal flow below.
    */
   onRevealPhrase: (name: string, passphrase: string) => Promise<RevealedSecret>;
+  /** Re-encrypt the wallet, and its imported Cardano accounts, under a new passphrase. */
+  onChangePassphrase: (name: string, current: string, next: string) => Promise<ChangePassphraseResult>;
   onCreateNew: () => void;
   onBack: () => void;
 }
 
-type Mode = 'list' | 'unlock' | 'reveal-confirm' | 'reveal-unlock' | 'reveal-show';
+type Mode = 'list' | 'unlock' | 'reveal-confirm' | 'reveal-unlock' | 'reveal-show' | 'change';
 
 export function Keys({
   wallets, isUnlocked, getAddresses, onUnlock, onLock, onSwitch, onRemove, onClearCache,
-  onRebuildShielded, onRevealPhrase, onCreateNew, onBack,
+  onRebuildShielded, onRevealPhrase, onChangePassphrase, onCreateNew, onBack,
 }: KeysProps) {
   const [mode, setMode] = useState<Mode>('list');
   const createIndex = wallets.length;
@@ -56,6 +66,18 @@ export function Keys({
   const revealAttempts = useRef(createRevealAttempts()).current;
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
+  const [changeTarget, setChangeTarget] = useState('');
+  const [changeStep, setChangeStep] = useState<ChangeStep>('current');
+  const [changeCurrent, setChangeCurrent] = useState('');
+  const [changeNew, setChangeNew] = useState('');
+  const [changeConfirm, setChangeConfirm] = useState('');
+  const [changing, setChanging] = useState(false);
+  // Set on unmount, so a change that finishes after the screen is gone does not
+  // set state on it. The change itself still completes: it cannot be cancelled
+  // part-way, which is why ESC is ignored while it runs.
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
 
   useEffect(() => {
     if (highlighted >= itemCount) {
@@ -74,6 +96,66 @@ export function Keys({
     setRevealed(null);
     setRevealPass('');
     setRevealTarget('');
+  };
+
+  // All three passphrases go together, on every exit from the flow.
+  const clearChange = () => {
+    setChangeCurrent('');
+    setChangeNew('');
+    setChangeConfirm('');
+    setChangeStep('current');
+    setChangeTarget('');
+  };
+
+  const submitChangeCurrent = () => {
+    if (!changeCurrent) return;
+    setError('');
+    setChangeStep('new');
+  };
+
+  const submitChangeNew = () => {
+    const problem = newPassphraseProblem(changeCurrent, changeNew);
+    if (problem) {
+      setError(problem);
+      setChangeNew('');
+      return;
+    }
+    setError('');
+    setChangeStep('confirm');
+  };
+
+  const submitChangeConfirm = async () => {
+    if (changing) return;
+    const problem = confirmationProblem(changeNew, changeConfirm);
+    if (problem) {
+      setError(problem);
+      setChangeNew('');
+      setChangeConfirm('');
+      setChangeStep('new');
+      return;
+    }
+    setChanging(true);
+    setError('');
+    const name = changeTarget;
+    try {
+      const result = await onChangePassphrase(name, changeCurrent, changeNew);
+      if (!mounted.current) return;
+      const summary = changeSummary(name, result);
+      clearChange();
+      setMode('list');
+      setMessage(summary.message);
+      setWarning(summary.warning ?? '');
+    } catch (err) {
+      if (!mounted.current) return;
+      setError(changeErrorMessage(err));
+      const step = stepAfterError(err);
+      if (step === 'current') setChangeCurrent('');
+      setChangeNew('');
+      setChangeConfirm('');
+      setChangeStep(step);
+    } finally {
+      if (mounted.current) setChanging(false);
+    }
   };
 
   // Leaving the Keys screen mid-decrypt is a cancel too.
@@ -115,6 +197,7 @@ export function Keys({
           out.push({ key: 'Enter', label: 'unlock' });
         }
         out.push({ key: 'p', label: 'reveal phrase' });
+        out.push({ key: 'k', label: 'change passphrase' });
         out.push({ key: 'd', label: 'delete' });
         out.push({ key: 'c', label: 'clear cache' });
         out.push({ key: 's', label: 'rebuild shielded' });
@@ -126,8 +209,11 @@ export function Keys({
 
   useInput((input, key) => {
     if (key.escape) {
+      // A change that is writing cannot be called back; say so by staying put.
+      if (mode === 'change' && changing) return;
       if (mode !== 'list') {
         clearReveal();
+        clearChange();
         setMode('list');
         setError('');
         return;
@@ -206,6 +292,15 @@ export function Keys({
       setMode('reveal-confirm');
       return;
     }
+    if (input === 'k') {
+      clearChange();
+      setChangeTarget(w.name);
+      setMessage('');
+      setWarning('');
+      setError('');
+      setMode('change');
+      return;
+    }
     if (input === 'd') {
       onRemove(w.name).then(() => setMessage(`Removed ${w.name}`));
       return;
@@ -241,6 +336,35 @@ export function Keys({
           </Box>
           {error && <Text color="red">{error}</Text>}
           <HelpFooter hints={[{ key: 'ESC', label: 'cancel' }]} />
+        </Box>
+      </Box>
+    );
+  }
+
+  if (mode === 'change') {
+    const row = (label: string, step: ChangeStep, value: string, onChange: (v: string) => void, onSubmit: () => void) => (
+      <Box>
+        <Text>{label.padEnd(22)}</Text>
+        {changeStep === step && !changing
+          ? <TextInput value={value} onChange={(v) => { onChange(v); setError(''); }} onSubmit={onSubmit} mask="*" placeholder="********" />
+          : <Text dimColor>{'*'.repeat(value.length)}</Text>}
+      </Box>
+    );
+    const order: ChangeStep[] = ['current', 'new', 'confirm'];
+    const reached = (step: ChangeStep) => order.indexOf(changeStep) >= order.indexOf(step);
+    return (
+      <Box flexDirection="column" padding={1}>
+        <SectionHeader title={`Change Passphrase · ${changeTarget}`} hint="New passphrase: at least 8 characters" />
+        <Box flexDirection="column" paddingLeft={2}>
+          <Text dimColor>Imported Cardano accounts move to the new passphrase too. An unlocked wallet stays unlocked.</Text>
+          <Box marginTop={1} flexDirection="column">
+            {row('Current passphrase:', 'current', changeCurrent, setChangeCurrent, submitChangeCurrent)}
+            {reached('new') && row('New passphrase:', 'new', changeNew, setChangeNew, submitChangeNew)}
+            {reached('confirm') && row('Confirm new:', 'confirm', changeConfirm, setChangeConfirm, () => { void submitChangeConfirm(); })}
+          </Box>
+          {changing && <Text dimColor>Re-encrypting the keystore…</Text>}
+          {error && <Text color="red">{error}</Text>}
+          <HelpFooter hints={changing ? [] : [{ key: 'Enter', label: 'next' }, { key: 'ESC', label: 'cancel' }]} />
         </Box>
       </Box>
     );
@@ -361,6 +485,7 @@ export function Keys({
           </Box>
         </Box>
         {message && <Box marginTop={1}><Text color="green">{message}</Text></Box>}
+        {warning && <Box marginTop={1}><Text color="yellow">{warning}</Text></Box>}
         {error && <Box marginTop={1}><Text color="red">{error}</Text></Box>}
         <HelpFooter hints={hints()} />
       </Box>

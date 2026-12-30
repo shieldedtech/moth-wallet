@@ -4,6 +4,7 @@
 
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { WalletInfo, TxStage, ProverConfig } from '@shieldedtech/moth-browser';
+import type { ChangePassphraseResult } from '@shieldedtech/moth-wallet';
 import type { SerializedConnectorError } from '../connector/errors';
 import type { PendingApproval } from '../background/approvals';
 import type { OriginGrant } from '../background/permissions';
@@ -382,6 +383,15 @@ interface ProtocolMap {
     kind: 'mnemonic' | 'seed';
     value: string;
   };
+  /** Re-encrypt an account, and its imported Cardano accounts, under a new
+   *  password. Rejects on a wrong current password, or a new one under the
+   *  minimum length, without changing anything. An unlocked session stays
+   *  unlocked: it holds decrypted keys, never the password. */
+  walletChangePassphrase(data: {
+    name: string;
+    currentPassphrase: string;
+    newPassphrase: string;
+  }): ChangePassphraseResult;
   /** Apply the named network and endpoint fields to the unlocked account.
    *  Network/indexer changes require explicit approval because they clear
    *  local sync state and begin a fresh sync. */

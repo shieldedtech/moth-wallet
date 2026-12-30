@@ -20,6 +20,7 @@ import type { DustNotYet, FeeEstimate } from '../messaging/protocol';
 import type { CardanoNetworkConfig } from '@shieldedtech/moth-wallet/cardano/network';
 import type { CardanoAddressesResult, CardanoBalanceResult, CardanoStatusResult } from './cardano-host';
 import type { CardanoAccountList } from '@shieldedtech/moth-wallet/cardano/accounts';
+import type { ChangePassphraseResult } from '@shieldedtech/moth-wallet';
 
 /**
  * Everything a CIP-30 method can return, across all of them.
@@ -185,6 +186,14 @@ export interface OffscreenProtocol {
     kind: 'mnemonic' | 'seed';
     value: string;
   };
+  /** Re-encrypt a wallet and its imported Cardano accounts under a new
+   *  passphrase. Rejects, changing nothing, on a wrong current passphrase. */
+  'os/walletChangePassphrase'(data: {
+    name: string;
+    currentPassphrase: string;
+    newPassphrase: string;
+    network: string;
+  }): ChangePassphraseResult;
   // Cardano / cNIGHT. The mnemonic travels with each call rather than being
   // cached offscreen: the offscreen document is torn down and recreated at
   // Chrome's discretion, so a cached copy would be neither reliably present nor
