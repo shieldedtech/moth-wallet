@@ -15,7 +15,7 @@ export {
 } from './types/network.js';
 
 // Wallet
-export { WalletManager } from './wallet/manager.js';
+export { WalletManager, type ChangePassphraseResult } from './wallet/manager.js';
 export {
   NIGHT_DENOMINATION,
   DUST_DENOMINATION,
@@ -35,6 +35,7 @@ export {
 } from './wallet/hex-seed.js';
 export { Roles } from './wallet/address.js';
 export { encryptKeystore, decryptKeystore, type EncryptedKeystore } from './wallet/keystore.js';
+export { MIN_PASSPHRASE_LENGTH } from './wallet/passphrase-policy.js';
 export {
   parseNightAmount,
   formatNightAmount,

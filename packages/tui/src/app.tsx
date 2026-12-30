@@ -585,6 +585,17 @@ export function App({ networkId: networkIdProp }: AppProps) {
                 throw err;
               }
             }}
+            onChangePassphrase={async (name, current, next) => {
+              // As with the reveal: the event and any failure, never a passphrase.
+              try {
+                const result = await wallet.changePassphrase(name, current, next);
+                logs.info(`Passphrase changed for wallet: ${name} (${result.cardanoReencrypted} imported Cardano account(s) moved, ${result.cardanoUntouched.length} left as they were)`);
+                return result;
+              } catch (err) {
+                logs.warn(`Passphrase change failed for wallet: ${name}: ${err instanceof Error ? err.message : String(err)}`);
+                throw err;
+              }
+            }}
             onCreateNew={() => {
               nav.push('onboarding-network', { onComplete: onboardingCompleteStable, partial: {} });
             }}

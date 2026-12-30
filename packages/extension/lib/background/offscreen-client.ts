@@ -149,6 +149,15 @@ export const offscreen = {
     await ensureOffscreen();
     return offscreenSend('os/walletExportPhrase', { name, passphrase, network, as });
   },
+  async walletChangePassphrase(
+    name: string,
+    currentPassphrase: string,
+    newPassphrase: string,
+    network: string,
+  ) {
+    await ensureOffscreen();
+    return offscreenSend('os/walletChangePassphrase', { name, currentPassphrase, newPassphrase, network });
+  },
   // Cardano accounts. Storage-only, so these do not touch key material beyond
   // the phrase being imported.
   async cardanoAccountList(data: { network: string; walletName: string }) {

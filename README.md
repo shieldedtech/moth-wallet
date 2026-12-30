@@ -420,6 +420,7 @@ Every command accepts:
 | `moth wallet list` | List all wallets |
 | `moth wallet address --name <name>` | Print a wallet's receive addresses (NIGHT, DUST, shielded) for every network. Offline — unlocks the keystore, no sync |
 | `moth wallet use [<name>]` | Switch active wallet (prompts if name omitted) |
+| `moth wallet change-passphrase [--wallet <name>]` | Re-encrypt a wallet, and its imported Cardano accounts, under a new passphrase. Reads the current one from `MOTH_PASSPHRASE` or a prompt, the new one from `MOTH_NEW_PASSPHRASE` or two prompts (at least 8 characters). Also in the TUI (Keys screen, `k`) and the extension (Accounts, account menu) |
 | `moth wallet remove [<name>] [--yes]` | Delete a wallet (prompts for name and confirmation) |
 
 ### Token Operations

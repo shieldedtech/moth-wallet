@@ -67,6 +67,7 @@ import {
   setActiveCardanoAccount,
   type CardanoAccountList,
 } from '@shieldedtech/moth-wallet/cardano/accounts';
+import type { ChangePassphraseResult } from '@shieldedtech/moth-wallet';
 import type { HistoryEntry } from '@midnightntwrk/dapp-connector-api';
 import { serializeBalances } from '../messaging/balances-json';
 import { serializeActivity } from '../messaging/activity-json';
@@ -267,6 +268,18 @@ export async function walletExportPhrase(
     return { kind: 'seed', value: await wallets.exportSeedHex(name, passphrase) };
   }
   return wallets.exportPhrase(name, passphrase);
+}
+
+// Change-password (Accounts screen). Core decrypts with the current password,
+// re-encrypts the keystore and every imported Cardano phrase, and writes nothing
+// unless all of that succeeded. The unlocked session is not involved.
+export async function walletChangePassphrase(
+  name: string,
+  currentPassphrase: string,
+  newPassphrase: string,
+  network: string,
+): Promise<ChangePassphraseResult> {
+  return getMoth(network).wallets.changePassphrase(name, currentPassphrase, newPassphrase);
 }
 
 export async function walletSetNetwork(

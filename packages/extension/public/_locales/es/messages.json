@@ -2368,5 +2368,50 @@
   },
   "dust_deregisteredSubWallet": {
     "message": "Your $1 is deregistered. $2 from other sources keeps refilling; register again anytime."
+  },
+  "accounts_changePasswordMenu": {
+    "message": "Change password"
+  },
+  "accounts_changePasswordTitle": {
+    "message": "Change password for $1"
+  },
+  "accounts_changePasswordIntro": {
+    "message": "Imported Cardano accounts move to the new password too. If this account is unlocked, it stays unlocked."
+  },
+  "accounts_changePasswordCurrent": {
+    "message": "Current password"
+  },
+  "accounts_changePasswordNew": {
+    "message": "New password"
+  },
+  "accounts_changePasswordConfirm": {
+    "message": "Confirm new password"
+  },
+  "accounts_changePasswordHint": {
+    "message": "At least $1 characters"
+  },
+  "accounts_changePasswordTooShort": {
+    "message": "Use at least $1 characters."
+  },
+  "accounts_changePasswordSame": {
+    "message": "The new password is the same as the current one."
+  },
+  "accounts_changePasswordMismatch": {
+    "message": "Passwords don't match"
+  },
+  "accounts_changePasswordWrong": {
+    "message": "Wrong current password. Nothing was changed."
+  },
+  "accounts_changePasswordFailed": {
+    "message": "Could not change the password, so the current one still works: $1"
+  },
+  "accounts_changePasswordButton": {
+    "message": "Change password"
+  },
+  "accounts_changePasswordDone": {
+    "message": "Password changed."
+  },
+  "accounts_changePasswordUntouched": {
+    "message": "These imported Cardano accounts did not open with the current password, so they were left as they were: $1. Remove and import them again to bring them under the new password."
   }
 }

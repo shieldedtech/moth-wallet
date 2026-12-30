@@ -486,6 +486,13 @@ export function registerHandlers(): void {
     return offscreen.walletExportPhrase(data.name, data.passphrase, network, data.as);
   });
 
+  // Nothing in the session needs touching: it holds decrypted keys and never
+  // the password, so the change applies from the next unlock.
+  onMessage('walletChangePassphrase', async ({ data }) => {
+    const { network } = await getSettings();
+    return offscreen.walletChangePassphrase(data.name, data.currentPassphrase, data.newPassphrase, network);
+  });
+
   onMessage('networkConfigSave', ({ data }) => saveNetworkConfig(data));
   // Locked means no sync session, so there is nothing to ask the offscreen for —
   // and asking would bring the document up for nothing.

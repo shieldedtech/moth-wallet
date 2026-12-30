@@ -3,15 +3,22 @@
 // (keystore/sync-cache key) never changes. Switching account locks first
 // (each account has its own password).
 
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import { Check, Copy, Ellipsis, Globe, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import type { WalletInfo } from '@shieldedtech/moth-browser';
+import type { ChangePassphraseResult } from '@shieldedtech/moth-wallet';
 import { t } from '../../lib/i18n';
 import { sendMessage } from '../../lib/messaging/protocol';
 import { accountLabel } from '../../lib/ui/format';
 import { hasNoRecoveryPhrase } from '../../lib/ui/backup';
+import {
+  canSubmitChangePassword,
+  changePasswordProblem,
+  isWrongPasswordError,
+  MIN_PASSPHRASE_LENGTH,
+} from '../../lib/ui/change-password';
 import { Button } from '../ui/button';
 import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 import { Card, Separator } from '../ui/card';
@@ -54,6 +61,7 @@ export function Accounts({
   const [removing, setRemoving] = useState<WalletInfo | null>(null);
   const [renaming, setRenaming] = useState<WalletInfo | null>(null);
   const [revealing, setRevealing] = useState<WalletInfo | null>(null);
+  const [changingPassword, setChangingPassword] = useState<WalletInfo | null>(null);
 
   // Requesting a switch does NOT lock the current account: it asks the shell to
   // prompt for the target's password with the current session still alive
@@ -124,6 +132,7 @@ export function Accounts({
                   >
                     <MenuItem label={t('accounts_renameMenu')} onClick={() => setRenaming(wallet)} />
                     <MenuItem label={t('accounts_revealMenu')} onClick={() => setRevealing(wallet)} />
+                    <MenuItem label={t('accounts_changePasswordMenu')} onClick={() => setChangingPassword(wallet)} />
                     <MenuItem label={t('accounts_removeMenu')} destructive onClick={() => setRemoving(wallet)} />
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
@@ -150,6 +159,20 @@ export function Accounts({
           onClose={() => setRevealing(null)}
           onReveal={(passphrase, as) =>
             sendMessage('walletExportPhrase', { name: revealing.name, passphrase, as })
+          }
+        />
+      )}
+
+      {changingPassword && (
+        <ChangePasswordDialog
+          wallet={changingPassword}
+          onClose={() => setChangingPassword(null)}
+          onChange={(currentPassphrase, newPassphrase) =>
+            sendMessage('walletChangePassphrase', {
+              name: changingPassword.name,
+              currentPassphrase,
+              newPassphrase,
+            })
           }
         />
       )}
@@ -380,6 +403,132 @@ export function RevealPhraseDialog({
           <p className="m-0 text-[12px] text-destructive">{error}</p>
         ) : (
           <p className="m-0 text-[12px]">{t('accounts_revealHint')}</p>
+        )}
+      </div>
+    </DialogShell>
+  );
+}
+
+/** Re-encrypt an account under a new password. The three passwords live only
+ *  while the dialog is open and are cleared after every attempt; the work
+ *  happens in the offscreen key-holder, which writes nothing unless the current
+ *  password opened everything. */
+export function ChangePasswordDialog({
+  wallet,
+  onChange,
+  onClose,
+}: {
+  wallet: WalletInfo;
+  onChange: (currentPassphrase: string, newPassphrase: string) => Promise<ChangePassphraseResult>;
+  onClose: () => void;
+}) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // Set only when some imported account was left behind, so the user reads why
+  // before the dialog goes away. A clean change just closes with a toast.
+  const [untouched, setUntouched] = useState<string[] | null>(null);
+  const title = t('accounts_changePasswordTitle', [accountLabel(wallet.name, wallet.label)]);
+  const fields = { current, next, confirm };
+  const problem = changePasswordProblem(fields);
+  const ready = canSubmitChangePassword(fields) && !busy;
+
+  const submit = async () => {
+    if (!ready) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await onChange(current, next);
+      toast.success(t('accounts_changePasswordDone'));
+      if (result.cardanoUntouched.length > 0) {
+        setUntouched(result.cardanoUntouched.map((a) => a.label));
+      } else {
+        onClose();
+      }
+    } catch (err) {
+      setError(
+        isWrongPasswordError(err)
+          ? t('accounts_changePasswordWrong')
+          : t('accounts_changePasswordFailed', [err instanceof Error ? err.message : String(err)]),
+      );
+    } finally {
+      setBusy(false);
+      setCurrent('');
+      setNext('');
+      setConfirm('');
+    }
+  };
+
+  if (untouched) {
+    return (
+      <DialogShell
+        open
+        onOpenChange={(open) => !open && onClose()}
+        title={title}
+        actions={<Button onClick={onClose}>{t('common_done')}</Button>}
+      >
+        <NoteCard variant="neutral" icon={TriangleAlert}>{t('accounts_changePasswordUntouched', [untouched.join(', ')])}</NoteCard>
+      </DialogShell>
+    );
+  }
+
+  const onEnter = (e: KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && void submit();
+
+  return (
+    <DialogShell
+      open
+      // A change in flight cannot be called back, so the dialog stays until it settles.
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title={title}
+      actions={
+        <>
+          <Button variant="outline" disabled={busy} onClick={onClose}>{t('common_cancel')}</Button>
+          <Button loading={busy} disabled={!ready} onClick={() => void submit()}>
+            {t('accounts_changePasswordButton')}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        <p className="m-0 text-[12px] text-muted-foreground">{t('accounts_changePasswordIntro')}</p>
+        <Input
+          type="password"
+          value={current}
+          onChange={(e) => { setCurrent(e.target.value); setError(''); }}
+          onKeyDown={onEnter}
+          placeholder={t('accounts_changePasswordCurrent')}
+          aria-label={t('accounts_changePasswordCurrent')}
+          autoComplete="current-password"
+          autoFocus
+        />
+        <Input
+          type="password"
+          value={next}
+          onChange={(e) => { setNext(e.target.value); setError(''); }}
+          onKeyDown={onEnter}
+          placeholder={t('accounts_changePasswordNew')}
+          aria-label={t('accounts_changePasswordNew')}
+          autoComplete="new-password"
+        />
+        <Input
+          type="password"
+          value={confirm}
+          onChange={(e) => { setConfirm(e.target.value); setError(''); }}
+          onKeyDown={onEnter}
+          placeholder={t('accounts_changePasswordConfirm')}
+          aria-label={t('accounts_changePasswordConfirm')}
+          autoComplete="new-password"
+        />
+        {error ? (
+          <p className="m-0 text-[12px] text-destructive">{error}</p>
+        ) : problem ? (
+          <p className="m-0 text-[12px] text-destructive">{t(problem, [MIN_PASSPHRASE_LENGTH])}</p>
+        ) : (
+          <p className="m-0 text-[12px] text-muted-foreground">
+            {t('accounts_changePasswordHint', [MIN_PASSPHRASE_LENGTH])}
+          </p>
         )}
       </div>
     </DialogShell>

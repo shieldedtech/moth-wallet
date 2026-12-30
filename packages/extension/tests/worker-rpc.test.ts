@@ -63,6 +63,7 @@ describe('HOST_METHODS', () => {
     'os/walletSetActive',
     'os/walletSetLabel',
     'os/walletExportPhrase',
+    'os/walletChangePassphrase',
     'os/walletSetNetwork',
     'os/walletUnlock',
     'os/syncEnsure',
