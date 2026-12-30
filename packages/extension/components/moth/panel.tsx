@@ -1,7 +1,25 @@
 import { ArrowLeft } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { Toaster } from 'sonner';
 import { t } from '../../lib/i18n';
 import { cn } from '../../lib/ui/cn';
+
+/** Height of the mounted screen's CTA row, published on the root element for {@link PanelToaster}. */
+const CTA_HEIGHT_VAR = '--panel-cta-height';
+
+/**
+ * The panel's toast outlet. Toasts sit above the current screen's CTA row
+ * rather than on it: a toast over the button hides it and swallows its clicks
+ * until the toast times out.
+ * @category layout
+ */
+export function PanelToaster() {
+  // pt-2 on the CTA row already puts 8px above the button, so this lands a toast
+  // 16px clear of it, and 16px off the panel edge on a screen with no CTA.
+  const bottom = `calc(var(${CTA_HEIGHT_VAR}, 8px) + 8px)`;
+  // Sonner switches to mobileOffset under 600px, which is the side panel's usual width.
+  return <Toaster position="bottom-center" theme="system" offset={{ bottom }} mobileOffset={{ bottom }} />;
+}
 
 /**
  * Side-panel scaffold: scrollable content column plus a CTA slot pinned to
@@ -21,6 +39,22 @@ export function PanelScreen({
   dark?: boolean;
   className?: string;
 }) {
+  const ctaRef = useRef<HTMLDivElement>(null);
+  const hasCta = Boolean(cta);
+  useLayoutEffect(() => {
+    const row = ctaRef.current;
+    if (!row) return;
+    const root = document.documentElement;
+    const publish = () => root.style.setProperty(CTA_HEIGHT_VAR, `${row.offsetHeight}px`);
+    publish();
+    // The row grows when a label wraps or a second button appears.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish);
+    observer?.observe(row);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty(CTA_HEIGHT_VAR);
+    };
+  }, [hasCta]);
   return (
     // h-screen, not min-h-screen: min-h sets a floor with no ceiling, so content
     // taller than the viewport grew the container past it and pushed the CTA below
@@ -31,7 +65,7 @@ export function PanelScreen({
       {/* min-h-0 is required: a flex child's min-content height otherwise floors
           it, so overflow-y-auto never engages. */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-4">{children}</div>
-      {cta && <div className="flex shrink-0 gap-2 px-6 pb-6 pt-2 [&>*]:flex-1">{cta}</div>}
+      {cta && <div ref={ctaRef} className="flex shrink-0 gap-2 px-6 pb-6 pt-2 [&>*]:flex-1">{cta}</div>}
     </div>
   );
 }
