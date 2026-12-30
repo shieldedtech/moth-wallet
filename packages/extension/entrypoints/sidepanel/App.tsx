@@ -2,7 +2,8 @@
 // dApp approvals take over the panel while pending.
 
 import { useEffect, useRef, useState } from 'react';
-import { Toaster, toast } from 'sonner';
+import { toast } from 'sonner';
+import { PanelToaster } from '../../components/moth/panel';
 import { useSession, useWallets, usePanelEvents, useSelectedProverType, useRegisterNudge } from '../../lib/ui/client';
 import { t } from '../../lib/i18n';
 import { nativeAssetLabelsForNetwork } from '../../lib/ui/token-labels';
@@ -109,7 +110,7 @@ export function App() {
           onResolved={() => void session.refresh()}
           onUnlocked={() => void session.refresh()}
         />
-        <Toaster position="bottom-center" theme="system" />
+        <PanelToaster />
       </>
     );
   }
@@ -248,7 +249,7 @@ export function App() {
           }}
         />
       )}
-      <Toaster position="bottom-center" theme="system" />
+      <PanelToaster />
     </>
   );
 }
