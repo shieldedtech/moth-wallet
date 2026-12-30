@@ -1973,6 +1973,15 @@
   "cardano_refreshFailed": {
     "message": "Aktualisierung von Cardano fehlgeschlagen, dies ist der zuletzt gelesene Stand."
   },
+  "cardano_pendingRegister": {
+    "message": "Registrierung gesendet. Warten auf die Bestätigung durch Cardano, das dauert meist etwa eine Minute."
+  },
+  "cardano_pendingDeregister": {
+    "message": "Abmeldung gesendet. Warten auf die Bestätigung durch Cardano, das dauert meist etwa eine Minute."
+  },
+  "cardano_pendingUpdate": {
+    "message": "Änderung der DUST-Adresse gesendet. Warten auf die Bestätigung durch Cardano, das dauert meist etwa eine Minute."
+  },
   "cardano_settingsSection": {
     "message": "Cardano"
   },

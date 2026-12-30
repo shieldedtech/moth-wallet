@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronRight, LoaderCircle, Link2, TriangleAlert } from 'lucide-react';
+import { ChevronRight, Clock, LoaderCircle, Link2, TriangleAlert } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { sendMessage } from '../../lib/messaging/protocol';
 import { t } from '../../lib/i18n';
@@ -51,6 +51,15 @@ function fetchAccount() {
  * inside this; past it, the screen says so instead of spinning forever.
  */
 export const STATUS_TIMEOUT_MS = 120_000;
+
+/** How often the status is re-read while a submitted designation change waits for a block. */
+export const PENDING_POLL_MS = 15_000;
+
+const PENDING_COPY = {
+  register: 'cardano_pendingRegister',
+  deregister: 'cardano_pendingDeregister',
+  update: 'cardano_pendingUpdate',
+} as const;
 
 export function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -312,6 +321,22 @@ export function Cardano({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A change that was just submitted is not in a block yet, so the read after
+  // it still shows the old state. Keep reading until the chain shows it, or
+  // the background stops reporting it as pending.
+  const pendingTx = status?.pendingWrite?.txHash;
+  useEffect(() => {
+    if (!pendingTx) return;
+    const id = setInterval(() => {
+      const seq = refreshSeq.current;
+      void fetchStatus()
+        .then((fresh) => seq === refreshSeq.current && setStatus(fresh))
+        // The next tick reads again; the status on screen stays until then.
+        .catch(() => undefined);
+    }, PENDING_POLL_MS);
+    return () => clearInterval(id);
+  }, [pendingTx]);
 
   const run = async (action: Action, dustAddress?: string, send?: SendRequest) => {
     setMode({ kind: 'pending', action });
@@ -1063,6 +1088,10 @@ export function Cardano({
       : t('cardano_registeredElsewhere');
 
   const hasCnight = BigInt(status.cnight) > 0n;
+  // Set while a change this wallet sent is not in a block yet. The actions stay
+  // off until then: the status below still shows the state before the change,
+  // and acting on it would send the same change twice.
+  const { pendingWrite } = status;
   // Testnet vs mainnet naming (tDUST / DUST), from the Midnight network.
   const labels = nativeAssetLabelsForNetwork(network);
   // Only when the registration points at an account this wallet knows. A
@@ -1075,10 +1104,15 @@ export function Cardano({
       cta={
         status.registered ? (
           <>
-            <Button variant="secondary" onClick={() => setMode({ kind: 'confirm', action: 'deregister' })}>
+            <Button
+              variant="secondary"
+              disabled={pendingWrite !== undefined}
+              onClick={() => setMode({ kind: 'confirm', action: 'deregister' })}
+            >
               {t('cardano_deregister')}
             </Button>
             <Button
+              disabled={pendingWrite !== undefined}
               onClick={() => {
                 setReceiver('');
                 setReceiverError(null);
@@ -1090,7 +1124,7 @@ export function Cardano({
           </>
         ) : (
           <Button
-            disabled={!hasCnight}
+            disabled={!hasCnight || pendingWrite !== undefined}
             onClick={() => {
               setReceiver('');
               setReceiverError(null);
@@ -1114,6 +1148,11 @@ export function Cardano({
       {refreshError && (
         <NoteCard variant="error" icon={TriangleAlert}>
           {t('cardano_refreshFailed')} {refreshError}
+        </NoteCard>
+      )}
+      {pendingWrite && (
+        <NoteCard variant="info" icon={Clock}>
+          {t(PENDING_COPY[pendingWrite.action])}
         </NoteCard>
       )}
 

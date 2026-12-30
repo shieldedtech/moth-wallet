@@ -1973,6 +1973,15 @@
   "cardano_refreshFailed": {
     "message": "Impossible de mettre à jour depuis Cardano : voici le dernier état lu."
   },
+  "cardano_pendingRegister": {
+    "message": "Enregistrement envoyé. En attente de la confirmation par Cardano, ce qui prend généralement environ une minute."
+  },
+  "cardano_pendingDeregister": {
+    "message": "Désenregistrement envoyé. En attente de la confirmation par Cardano, ce qui prend généralement environ une minute."
+  },
+  "cardano_pendingUpdate": {
+    "message": "Changement d'adresse DUST envoyé. En attente de la confirmation par Cardano, ce qui prend généralement environ une minute."
+  },
   "cardano_settingsSection": {
     "message": "Cardano"
   },

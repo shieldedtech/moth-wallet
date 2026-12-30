@@ -1973,6 +1973,15 @@
   "cardano_refreshFailed": {
     "message": "No se pudo actualizar desde Cardano, así que este es el último estado leído."
   },
+  "cardano_pendingRegister": {
+    "message": "Registro enviado. Esperando a que Cardano lo confirme, lo que suele tardar alrededor de un minuto."
+  },
+  "cardano_pendingDeregister": {
+    "message": "Cancelación del registro enviada. Esperando a que Cardano la confirme, lo que suele tardar alrededor de un minuto."
+  },
+  "cardano_pendingUpdate": {
+    "message": "Cambio de la dirección de DUST enviado. Esperando a que Cardano lo confirme, lo que suele tardar alrededor de un minuto."
+  },
   "cardano_settingsSection": {
     "message": "Cardano"
   },

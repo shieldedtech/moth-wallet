@@ -13,7 +13,12 @@ import {
   serverProver,
   validateNetworkConfig,
 } from '@shieldedtech/moth-wallet/types/network';
-import { onMessage, type NetworkEndpoints, type SessionStatus } from '../messaging/protocol';
+import {
+  onMessage,
+  type CardanoPendingWriteDTO,
+  type NetworkEndpoints,
+  type SessionStatus,
+} from '../messaging/protocol';
 import { endpointOverridesFor, getSettings, updateSettings, getNetworkConfig, parseNodeAuthHeader } from './settings';
 import { resolveName } from './name-resolve';
 import { saveSession, getSession, clearSession, type Session } from './session';
@@ -23,6 +28,7 @@ import { offscreen } from './offscreen-client';
 import { record as recordTiming, getTimings, clearTimings, setTimingsEnabled, timingsEnabled } from './timings';
 import { applyNodeAuthHeader } from './node-auth-header';
 import { requireCardano, type CardanoContext } from './cardano-session';
+import { notePendingCardanoWrite, withPendingCardanoWrite } from './cardano-pending-write';
 import {
   cardanoStatusKey,
   clearCardanoStatusCache,
@@ -843,7 +849,8 @@ export function registerHandlers(): void {
   onMessage('cardanoStatus', async () => {
     const context = await requireCardano(true);
     const { config, mnemonic, session, accountIndex } = context;
-    return readCardanoStatusOnce(cardanoStatusKey(context), async () => {
+    const key = cardanoStatusKey(context);
+    const status = await readCardanoStatusOnce(key, async () => {
       const network = await getNetworkConfig();
       const status = await offscreen.cardanoStatus({
         mnemonic,
@@ -861,11 +868,14 @@ export function registerHandlers(): void {
           ownDustBytes !== '' && status.registeredDustAddress === ownDustBytes,
       };
     });
+    return withPendingCardanoWrite(key, status);
   });
 
-  onMessage('cardanoStatusCached', async () =>
-    getCachedCardanoStatus(cardanoStatusKey(await requireCardano(true))),
-  );
+  onMessage('cardanoStatusCached', async () => {
+    const key = cardanoStatusKey(await requireCardano(true));
+    const cached = await getCachedCardanoStatus(key);
+    return cached && { ...cached, status: await withPendingCardanoWrite(key, cached.status) };
+  });
 
   // Every write invalidates the cached status, even one that failed: a submit
   // can reach the chain and still report an error.
@@ -878,8 +888,25 @@ export function registerHandlers(): void {
     }
   };
 
+  // A designation change takes a block to show in a status read. Until it does,
+  // the status carries it, so the screen does not offer the same change again.
+  const writeDesignation = <T extends { txHash: string }>(
+    action: CardanoPendingWriteDTO['action'],
+    write: (context: CardanoContext) => Promise<{ result: T; receiver?: string }>,
+  ): Promise<T> =>
+    writeCardano(async (context) => {
+      const { result, receiver } = await write(context);
+      await notePendingCardanoWrite(cardanoStatusKey(context), {
+        action,
+        txHash: result.txHash,
+        submittedAt: Date.now(),
+        ...(receiver === undefined ? {} : { receiver }),
+      });
+      return result;
+    });
+
   onMessage('cardanoRegister', ({ data }) =>
-    writeCardano(async ({ config, mnemonic, session, accountIndex }) => {
+    writeDesignation('register', async ({ config, mnemonic, session, accountIndex }) => {
       // This wallet's own DUST address, serialized — the datum records a DUST
       // address, not the shielded coin public key.
       const ownBech32 = session.addresses?.dust?.bech32m?.[session.network] ?? '';
@@ -890,14 +917,14 @@ export function registerHandlers(): void {
         data?.dustAddress
         ?? (await offscreen.cardanoResolveReceiver({ input: ownBech32 })).dustAddressBytes;
       const r = await offscreen.cardanoRegister({ mnemonic, config, receiver, accountIndex });
-      return { ...r, explorer: explorerTxUrl(config, r.txHash) };
+      return { result: { ...r, explorer: explorerTxUrl(config, r.txHash) } };
     }),
   );
 
   onMessage('cardanoDeregister', () =>
-    writeCardano(async ({ config, mnemonic, accountIndex }) => {
+    writeDesignation('deregister', async ({ config, mnemonic, accountIndex }) => {
       const r = await offscreen.cardanoDeregister({ mnemonic, config, accountIndex });
-      return { ...r, explorer: explorerTxUrl(config, r.txHash) };
+      return { result: { ...r, explorer: explorerTxUrl(config, r.txHash) } };
     }),
   );
 
@@ -914,9 +941,9 @@ export function registerHandlers(): void {
   );
 
   onMessage('cardanoUpdate', ({ data }) =>
-    writeCardano(async ({ config, mnemonic, accountIndex }) => {
+    writeDesignation('update', async ({ config, mnemonic, accountIndex }) => {
       const r = await offscreen.cardanoUpdate({ mnemonic, config, receiver: data.dustAddress, accountIndex });
-      return { ...r, explorer: explorerTxUrl(config, r.txHash) };
+      return { result: { ...r, explorer: explorerTxUrl(config, r.txHash) }, receiver: data.dustAddress };
     }),
   );
 

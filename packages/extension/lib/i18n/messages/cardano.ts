@@ -122,6 +122,12 @@ export const cardano = {
   cardano_retry: 'Try again',
   cardano_refreshing: 'Updating from Cardano…',
   cardano_refreshFailed: 'Could not update from Cardano, so this is the last status read.',
+  cardano_pendingRegister:
+    'Registration sent. Waiting for Cardano to confirm it, which usually takes about a minute.',
+  cardano_pendingDeregister:
+    'Deregistration sent. Waiting for Cardano to confirm it, which usually takes about a minute.',
+  cardano_pendingUpdate:
+    'DUST address change sent. Waiting for Cardano to confirm it, which usually takes about a minute.',
 
   // Accounts
   cardano_accountsTitle: 'Cardano accounts',
