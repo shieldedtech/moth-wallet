@@ -211,4 +211,33 @@ describe('Cardano status handlers', () => {
     await lockNow();
     await expect(getCachedCardanoStatus(KEY)).resolves.toBeNull();
   });
+
+  const TX = 'ab'.repeat(32);
+
+  it('reports a registration as pending until a read shows it, and through a lock', async () => {
+    await call('cardanoRegister', { dustAddress: 'dust' });
+    // Not in a block yet: Cardano still says unregistered.
+    await expect(call('cardanoStatus')).resolves.toMatchObject({
+      registered: false,
+      pendingWrite: { action: 'register', txHash: TX },
+    });
+    await expect(call('cardanoStatusCached')).resolves.toMatchObject({
+      status: { pendingWrite: { action: 'register', txHash: TX } },
+    });
+
+    await lockNow();
+    await expect(call('cardanoStatus')).resolves.toMatchObject({ pendingWrite: { txHash: TX } });
+
+    await invalidateCardanoStatus(KEY);
+    offscreenCardanoStatus.mockResolvedValue(status({ registered: true, registrationCount: 1 }));
+    const settled = (await call('cardanoStatus')) as CardanoStatusDTO;
+    expect(settled.registered).toBe(true);
+    expect(settled.pendingWrite).toBeUndefined();
+  });
+
+  it('reports nothing pending after a registration that failed', async () => {
+    offscreenCardanoRegister.mockRejectedValueOnce(new Error('submit timed out'));
+    await expect(call('cardanoRegister', { dustAddress: 'dust' })).rejects.toThrow('submit timed out');
+    expect(((await call('cardanoStatus')) as CardanoStatusDTO).pendingWrite).toBeUndefined();
+  });
 });

@@ -222,6 +222,14 @@ export interface CardanoAccountListDTO {
 }
 
 /** cNIGHT holdings plus both sides of the DUST designation picture. */
+/** A DUST designation change that was submitted and is not yet visible on Cardano. */
+export interface CardanoPendingWriteDTO {
+  readonly action: 'register' | 'deregister' | 'update';
+  readonly txHash: string;
+  /** Unix milliseconds the transaction was submitted. */
+  readonly submittedAt: number;
+}
+
 export interface CardanoStatusDTO {
   cardanoNetwork: string;
   address: string;
@@ -261,6 +269,11 @@ export interface CardanoStatusDTO {
    * so it can never generate DUST. `update` rewrites it in one transaction.
    */
   legacyDustAddress: boolean;
+  /**
+   * Set while a change this wallet submitted has not reached a block, so the
+   * fields above still describe the state before it.
+   */
+  pendingWrite?: CardanoPendingWriteDTO;
 }
 
 export interface CachedCardanoStatusDTO {
