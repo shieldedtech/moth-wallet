@@ -30,7 +30,7 @@ import {
   DustRegistrationNotYetError,
   type DustRegistrationEstimate,
 } from './dust-registration-estimate.js';
-import {errorChainMessage, TransactionSubmissionError} from '../types/errors.js';
+import {errorChainMessage, isDustShortfall, TransactionSubmissionError} from '../types/errors.js';
 
 // Re-exported from the module that throws it, so a consumer importing the
 // registration API by subpath (packages/browser does) gets the error type it has
@@ -570,18 +570,28 @@ export async function buildDustRegistration(
 }
 
 /**
- * Whether registration can pay its own fee yet, and if not, how long until it
+ * Whether a registration's fee can be paid yet, and if not, how long until it
  * can. Reads state and builds a throwaway transaction for costing; books
  * nothing and spends nothing.
  *
  * Registration is self-funding — it draws on the DUST its NIGHT would have
  * generated had it been registered all along — but that backdated amount starts
- * at zero and grows with the NIGHT's age, so a freshly funded wallet cannot
- * cover the fee yet. Without asking first, the wallet builds, proves, fails on
- * the SDK's guard, and reports a defect where the honest answer is "not yet, try
- * in about six minutes". See sync/dust-registration-estimate.ts.
+ * at zero and grows with the NIGHT's age, so freshly arrived NIGHT cannot cover
+ * the fee yet. DUST the wallet already holds pays what the NIGHT cannot, so the
+ * wait applies only to a wallet without enough of it. See
+ * sync/dust-registration-estimate.ts.
  */
 export async function estimateDustRegistration(
+  facade: WalletFacade,
+  selectedUtxos?: NightUtxo[],
+): Promise<DustRegistrationEstimate> {
+  const selfFunded = await selfFundedRegistrationEstimate(facade, selectedUtxos);
+  if (selfFunded.affordable || !(await heldDustCoversShortfall(facade, selfFunded))) return selfFunded;
+  return {...selfFunded, affordable: true, secondsUntilAffordable: 0, paidFromHeldDust: true};
+}
+
+/** The estimate for a registration that pays its fee from its own NIGHT alone. */
+async function selfFundedRegistrationEstimate(
   facade: WalletFacade,
   selectedUtxos?: NightUtxo[],
 ): Promise<DustRegistrationEstimate> {
@@ -592,7 +602,15 @@ export async function estimateDustRegistration(
   // Nothing to register: no fee, and no accrual to wait for. The caller
   // distinguishes this from "not yet" via its own no-night handling.
   if (utxos.length === 0) {
-    return {fee: 0n, available: 0n, rate: 0n, maxAvailable: 0n, affordable: true, secondsUntilAffordable: 0};
+    return {
+      fee: 0n,
+      available: 0n,
+      rate: 0n,
+      maxAvailable: 0n,
+      affordable: true,
+      secondsUntilAffordable: 0,
+      paidFromHeldDust: false,
+    };
   }
 
   const {fee, dustGenerationEstimations} = await facade.estimateRegistration(utxos);
@@ -605,6 +623,17 @@ export async function estimateDustRegistration(
       registeredForDustGeneration: e.utxo.registeredForDustGeneration,
     })),
   );
+}
+
+/**
+ * Whether the wallet's spendable DUST is at least what the NIGHT leaves unpaid.
+ * A necessary check, not the verdict: spending DUST adds to the fee, so the
+ * balancer decides. It keeps a wallet with no DUST from booking anything.
+ */
+async function heldDustCoversShortfall(facade: WalletFacade, estimate: DustRegistrationEstimate): Promise<boolean> {
+  const state = await Rx.firstValueFrom(facade.state());
+  const held = state.dust?.balance?.(new Date());
+  return typeof held === 'bigint' && held >= estimate.fee - estimate.available;
 }
 
 /** Unshielded NIGHT not yet backing DUST — the set a registration would use.
@@ -682,7 +711,7 @@ async function buildDustRegistrationImpl(
     );
   } catch (e) {
     // Registration self-funds from the DUST its NIGHT would already have
-    // generated, and that amount starts at zero — so on a freshly funded wallet
+    // generated, and that amount starts at zero — so for freshly arrived NIGHT
     // the SDK refuses before proving. Re-costing tells us whether that is what
     // happened, and by how much: the affordability figures are the ground truth
     // here, not the SDK's message text, which we would otherwise have to match
@@ -690,13 +719,77 @@ async function buildDustRegistrationImpl(
     //
     // Only on the failure path, so a registration that was always going to
     // succeed pays nothing for this.
-    const estimate = await estimateDustRegistration(facade, selectedUtxos).catch(() => null);
-    if (estimate && !estimate.affordable) throw new DustRegistrationNotYetError(estimate, e);
-    throw e;
+    const estimate = await selfFundedRegistrationEstimate(facade, selectedUtxos).catch(() => null);
+    if (!estimate || estimate.affordable) throw e;
+    const notYet = new DustRegistrationNotYetError(estimate, e);
+    if (!(await heldDustCoversShortfall(facade, estimate))) throw notYet;
+    try {
+      recipe = await registrationPaidFromHeldDust(facade, ks, utxos, dustReceiver);
+    } catch (held) {
+      if (isDustShortfall(held)) throw notYet;
+      throw held;
+    }
   }
 
   onProgress?.('proving');
   return proveRecipe(facade, recipe);
+}
+
+/**
+ * A registration whose fee the wallet's own DUST pays where its NIGHT cannot.
+ *
+ * `registerNightUtxosForDustGeneration` refuses NIGHT too young to cover the
+ * fee, so this assembles the same transaction from the steps the facade runs
+ * and hands the fee to the balancer, which counts the NIGHT's allowance first.
+ */
+async function registrationPaidFromHeldDust(
+  facade: WalletFacade,
+  ks: UnshieldedKeystore,
+  utxos: UtxoWithMeta[],
+  dustReceiver: DustAddress | undefined,
+): Promise<Recipe> {
+  const now = facade.clock.now();
+  const ttl = new Date(Date.now() + 30 * 60_000);
+  const split = await facade.dust.splitNightUtxosForDustRegistration(
+    now,
+    utxos.map(({utxo, meta}) => ({
+      ...utxo,
+      ctime: meta.ctime,
+      registeredForDustGeneration: meta.registeredForDustGeneration,
+    })),
+    true,
+  );
+  const booked = (side: typeof split.guaranteedUtxos): UtxoWithMeta[] =>
+    side.map(({utxo: {ctime, registeredForDustGeneration, ...utxo}}) => ({
+      utxo,
+      meta: {ctime, registeredForDustGeneration},
+    }));
+
+  const offers = await facade.unshielded.rotateUtxos(
+    booked(split.guaranteedUtxos),
+    booked(split.fallibleUtxos),
+    ks.getPublicKey(),
+    ttl,
+  );
+  try {
+    const registration = await facade.dust.attachDustRegistration(
+      offers,
+      now,
+      ks.getPublicKey(),
+      dustReceiver ?? (await facade.dust.getAddress()),
+      split.feePayment,
+    );
+    const signed = await facade.signRecipe(
+      {type: 'UNPROVEN_TRANSACTION', protocolVersion: registration.protocolVersion, transaction: registration},
+      ks.signDataAsync,
+    );
+    if (signed.type !== 'UNPROVEN_TRANSACTION') throw new Error('Signing changed the registration recipe type');
+    return await facade.balanceUnprovenTransaction(signed.transaction, {ttl, tokenKindsToBalance: ['dust']});
+  } catch (e) {
+    // rotateUtxos booked the NIGHT; nothing was submitted, so give it back.
+    await facade.revert(offers).catch(() => {});
+    throw e;
+  }
 }
 
 /**

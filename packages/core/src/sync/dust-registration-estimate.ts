@@ -53,6 +53,11 @@ export interface DustRegistrationEstimate {
   /** Whether registering would succeed now. */
   affordable: boolean;
   /**
+   * The NIGHT's own backdated DUST falls short of the fee and DUST the wallet
+   * already holds pays the rest, so there is nothing to wait for.
+   */
+  paidFromHeldDust: boolean;
+  /**
    * Seconds until `available` reaches `fee`.
    *
    * `0` when already affordable. `null` when waiting cannot get there — either
@@ -89,7 +94,7 @@ export function describeWait(seconds: number): string {
 }
 
 /**
- * Registration cannot pay its own fee yet.
+ * Neither the registration's own NIGHT nor the wallet's DUST can pay its fee yet.
  *
  * A distinct type because this is not a failure in any useful sense — nothing
  * was built, nothing booked, nothing spent, and the same call will succeed later
@@ -107,8 +112,9 @@ export class DustRegistrationNotYetError extends Error {
       estimate.secondsUntilAffordable === null
         ? `Registration costs ${need} DUST of backdated generation, but this NIGHT can only ever provide ` +
             `${formatDust(estimate.maxAvailable)} DUST. Hold more NIGHT and try again.`
-        : `Registration pays its own fee from the DUST this NIGHT would already have generated. ` +
-            `It needs ${need} DUST and has ${have} so far — ${describeWait(estimate.secondsUntilAffordable)} to go. ` +
+        : `Registration pays its fee from the DUST this NIGHT would already have generated, or from DUST the ` +
+            `wallet holds, and neither covers it yet. It needs ${need} DUST and the NIGHT has generated ${have} ` +
+            `so far — ${describeWait(estimate.secondsUntilAffordable)} to go. ` +
             `Nothing was spent.`,
       {cause},
     );
@@ -131,7 +137,7 @@ export function estimateRegistrationAffordability(
   const maxAvailable = sum((s) => s.maxCap);
 
   if (available >= fee) {
-    return {fee, available, rate, maxAvailable, affordable: true, secondsUntilAffordable: 0};
+    return {fee, available, rate, maxAvailable, affordable: true, secondsUntilAffordable: 0, paidFromHeldDust: false};
   }
 
   // Unreachable rather than slow. Both cases are real: a wallet whose NIGHT is
@@ -146,6 +152,7 @@ export function estimateRegistrationAffordability(
     rate,
     maxAvailable,
     affordable: false,
+    paidFromHeldDust: false,
     // Ceiling, not rounding: at the exact quotient the balance has only just
     // reached the fee, and reporting a second early sends the user back to the
     // same failure.

@@ -10,6 +10,8 @@ import {
   designateForDust,
   dedesignateFromDust,
   deriveWalletKeys,
+  DustRegistrationNotYetError,
+  estimateDustRegistration,
   estimateTransferFee,
   listNightUtxos,
   submitFinalizedTransaction,
@@ -385,6 +387,123 @@ describe('DUST operations on a fresh wallet', () => {
     expect(deregisterFromDustGeneration).toHaveBeenCalledWith([coin], expect.anything(), expect.any(Function));
     expect(balanceUnprovenTransaction).toHaveBeenCalledWith(recipe.transaction, { ttl: expect.any(Date) });
     expect(finalizeRecipe).toHaveBeenCalledWith(balanced);
+  });
+});
+
+describe('registering NIGHT too young to pay its own fee', () => {
+  const coin = {
+    utxo: { type: NIGHT_TOKEN_ID, value: 10n, owner: 'owner', intentHash: 'intent', outputNo: 0 },
+    meta: { ctime: new Date(0), registeredForDustGeneration: false },
+  } as unknown as UtxoWithMeta;
+  const offers = { stage: 'offers', protocolVersion: ProtocolVersion.MinSupportedVersion };
+  const registration = { stage: 'registration', protocolVersion: ProtocolVersion.MinSupportedVersion };
+  const signed = { stage: 'signed' };
+  const balanced = { type: 'UNPROVEN_TRANSACTION', transaction: { stage: 'balanced' } };
+
+  /** A wallet whose NIGHT has generated 1 of a 10-Speck fee, holding `heldDust` Specks of DUST. */
+  function youngNightFacade(heldDust: bigint, methods: Record<string, unknown> = {}) {
+    const mocks = {
+      registerNightUtxosForDustGeneration: vi.fn().mockRejectedValue(new Error('generated dust does not cover the fee')),
+      estimateRegistration: vi.fn().mockResolvedValue({
+        fee: 10n,
+        dustGenerationEstimations: [
+          { utxo: { registeredForDustGeneration: false }, dust: { generatedNow: 1n, rate: 1n, maxCap: 100n } },
+        ],
+      }),
+      split: vi.fn().mockResolvedValue({
+        guaranteedUtxos: [{ utxo: { ...coin.utxo, ...coin.meta }, dust: {} }],
+        fallibleUtxos: [],
+        feePayment: 1n,
+      }),
+      rotateUtxos: vi.fn().mockResolvedValue(offers),
+      attachDustRegistration: vi.fn().mockResolvedValue(registration),
+      signRecipe: vi.fn().mockResolvedValue({ type: 'UNPROVEN_TRANSACTION', transaction: signed }),
+      balanceUnprovenTransaction: vi.fn().mockResolvedValue(balanced),
+      revert: vi.fn().mockResolvedValue(undefined),
+      finalizeRecipe: vi.fn().mockResolvedValue(finalizedHandle()),
+      submitTransaction: vi.fn().mockResolvedValue('tx-id'),
+      ...methods,
+    };
+    const facade = {
+      state: () =>
+        Rx.of({
+          unshielded: { progress: { isStrictlyComplete: () => true }, availableCoins: [coin] },
+          dust: { balance: () => heldDust },
+        }),
+      clock: { now: () => new Date(1_000) },
+      dust: {
+        splitNightUtxosForDustRegistration: mocks.split,
+        attachDustRegistration: mocks.attachDustRegistration,
+        getAddress: vi.fn().mockResolvedValue('own-dust-address'),
+      },
+      unshielded: { rotateUtxos: mocks.rotateUtxos },
+      ...mocks,
+    } as unknown as WalletFacade;
+    return { facade, mocks };
+  }
+
+  it('pays the rest of the fee from DUST the wallet already holds', async () => {
+    const { facade, mocks } = youngNightFacade(50n);
+
+    await expect(designateForDust(facade, seedHex, 'devnet')).resolves.toBe('tx-hash');
+
+    expect(mocks.rotateUtxos).toHaveBeenCalledWith([coin], [], expect.anything(), expect.any(Date));
+    // The NIGHT's own allowance still goes in, so held DUST pays only the remainder.
+    expect(mocks.attachDustRegistration).toHaveBeenCalledWith(
+      offers,
+      new Date(1_000),
+      expect.anything(),
+      'own-dust-address',
+      1n,
+    );
+    expect(mocks.signRecipe.mock.calls[0]![0]).toMatchObject({ transaction: registration });
+    expect(mocks.balanceUnprovenTransaction).toHaveBeenCalledWith(signed, {
+      ttl: expect.any(Date),
+      tokenKindsToBalance: ['dust'],
+    });
+    expect(mocks.finalizeRecipe).toHaveBeenCalledWith(balanced);
+  });
+
+  it('reports the wait, booking nothing, when held DUST is short of what the NIGHT leaves unpaid', async () => {
+    const { facade, mocks } = youngNightFacade(8n);
+
+    const failure = await designateForDust(facade, seedHex, 'devnet').catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(DustRegistrationNotYetError);
+    expect((failure as DustRegistrationNotYetError).estimate.secondsUntilAffordable).toBe(9);
+    expect(mocks.rotateUtxos).not.toHaveBeenCalled();
+  });
+
+  it('releases the NIGHT and reports the wait when the balancer runs out of DUST', async () => {
+    const outOfDust = Object.assign(new Error('Insufficient funds'), { _tag: 'Wallet.InsufficientFunds', tokenType: 'dust' });
+    const { facade, mocks } = youngNightFacade(9n, {
+      balanceUnprovenTransaction: vi.fn().mockRejectedValue(outOfDust),
+    });
+
+    await expect(designateForDust(facade, seedHex, 'devnet')).rejects.toBeInstanceOf(DustRegistrationNotYetError);
+    expect(mocks.revert).toHaveBeenCalledWith(offers);
+    expect(mocks.submitTransaction).not.toHaveBeenCalled();
+  });
+
+  it('releases the NIGHT and passes on any other failure as it is', async () => {
+    const failure = new Error('signer unavailable');
+    const { facade, mocks } = youngNightFacade(50n, { signRecipe: vi.fn().mockRejectedValue(failure) });
+
+    await expect(designateForDust(facade, seedHex, 'devnet')).rejects.toBe(failure);
+    expect(mocks.revert).toHaveBeenCalledWith(offers);
+  });
+
+  it('estimates no wait when held DUST covers the shortfall, and the wait when it does not', async () => {
+    await expect(estimateDustRegistration(youngNightFacade(50n).facade)).resolves.toMatchObject({
+      affordable: true,
+      paidFromHeldDust: true,
+      secondsUntilAffordable: 0,
+    });
+    await expect(estimateDustRegistration(youngNightFacade(0n).facade)).resolves.toMatchObject({
+      affordable: false,
+      paidFromHeldDust: false,
+      secondsUntilAffordable: 9,
+    });
   });
 });
 

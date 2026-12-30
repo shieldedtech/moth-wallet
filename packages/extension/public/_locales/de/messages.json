@@ -1623,7 +1623,7 @@
     "message": "Es wurde nichts ausgegeben. Ihr $1 braucht noch etwas Zeit."
   },
   "dust_notYetReason": {
-    "message": "Die Registrierung zahlt ihre Gebühr aus dem $1, das Ihr $2 seit seinem Eingang erwirtschaftet hat — eine neue Wallet muss daher kurz warten. Bereit in $3."
+    "message": "Die Registrierung zahlt ihre Gebühr aus dem $1, das Ihr $2 seit seinem Eingang erwirtschaftet hat, oder aus $1, das Sie bereits halten — beides reicht noch nicht. Bereit in $3."
   },
   "dust_notYetNeedMore": {
     "message": "Die Registrierung zahlt ihre Gebühr aus dem $1, das Ihr $2 erwirtschaftet, und dieses Guthaben ist zu klein, um sie jemals zu decken. Fügen Sie mehr $2 hinzu und versuchen Sie es erneut."

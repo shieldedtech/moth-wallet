@@ -13,7 +13,9 @@ import type {
   MidnightProvider,
   WalletProvider,
 } from '@midnight-ntwrk/midnight-js/types';
-import {TimeoutError, WalletError} from '../types/errors.js';
+import {isDustShortfall, TimeoutError, WalletError} from '../types/errors.js';
+
+export {isDustShortfall};
 import {deriveWalletKeys, proveRecipe, type WalletKeys} from '../sync/operations.js';
 
 /**
@@ -42,17 +44,6 @@ export interface ContractWalletProviderOptions {
 
 /** How long one transaction may wait for DUST spent by earlier ones to come back. */
 export const DUST_SETTLE_TIMEOUT_MS = 120_000;
-
-/** Whether an error, or one it wraps, is the balancer running out of DUST. */
-export function isDustShortfall(err: unknown): boolean {
-  let cur: any = err;
-  for (let depth = 0; depth < 8 && cur; depth++) {
-    if (cur._tag === 'Wallet.InsufficientFunds' && cur.tokenType === 'dust') return true;
-    if (typeof cur.message === 'string' && /could not balance dust/i.test(cur.message)) return true;
-    cur = cur.cause ?? cur.defect;
-  }
-  return false;
-}
 
 /** The wallet's DUST coins, as far as a change to them matters for balancing. */
 export interface DustSnapshot {

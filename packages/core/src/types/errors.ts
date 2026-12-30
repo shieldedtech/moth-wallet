@@ -140,3 +140,14 @@ function messageOf(value: unknown): string {
   }
   return String(value);
 }
+
+/** Whether an error, or one it wraps, is the balancer running out of DUST. */
+export function isDustShortfall(err: unknown): boolean {
+  let cur: any = err;
+  for (let depth = 0; depth < 8 && cur; depth++) {
+    if (cur._tag === 'Wallet.InsufficientFunds' && cur.tokenType === 'dust') return true;
+    if (typeof cur.message === 'string' && /could not balance dust/i.test(cur.message)) return true;
+    cur = cur.cause ?? cur.defect;
+  }
+  return false;
+}
