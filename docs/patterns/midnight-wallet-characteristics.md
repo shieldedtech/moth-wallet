@@ -202,7 +202,8 @@ which starts at **zero** and grows. Three consequences a wallet has to handle:
    `!night_indices.contains_key(initial_nonce)` filter. So deregistration cannot
    self-fund at all: its inputs are all registered, backdated availability is
    zero, and it must pay with real DUST. Our code shows the asymmetry directly —
-   `designateForDust` never balances, `dedesignateFromDust` does.
+   `dedesignateFromDust` always balances, `designateForDust` only when the NIGHT
+   falls short and the wallet holds DUST to pay the rest.
 3. **The NIGHT must be spent as an input in the same transaction**, since the
    ledger reads `guaranteed_unshielded_offer.inputs`. That is why registration
    books the UTxOs, and why a naive balance read shows zero mid-flight.

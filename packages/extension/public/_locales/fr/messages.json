@@ -1623,7 +1623,7 @@
     "message": "Rien n’a été dépensé. Votre $1 a besoin d’un peu plus de temps."
   },
   "dust_notYetReason": {
-    "message": "L’enregistrement paie ses propres frais avec le $1 que votre $2 a généré depuis son arrivée : un nouveau portefeuille doit donc patienter un peu. Prêt dans $3."
+    "message": "L’enregistrement paie ses frais avec le $1 que votre $2 a généré depuis son arrivée, ou avec le $1 que vous détenez déjà, et aucun ne les couvre encore. Prêt dans $3."
   },
   "dust_notYetNeedMore": {
     "message": "L’enregistrement paie ses propres frais avec le $1 que génère votre $2, et ce solde est trop faible pour les couvrir. Ajoutez davantage de $2, puis réessayez."

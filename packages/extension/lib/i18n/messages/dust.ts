@@ -92,13 +92,13 @@ export const dust = {
   dust_waitHours: 'about $1 hours',
   dust_waitDays: 'about $1 days',
   // Registration self-funds from the DUST its NIGHT would already have earned,
-  // and that amount starts at zero — so on a freshly funded wallet this is "not
-  // yet", not a failure. Worded to say so, because the old screen said
+  // and that amount starts at zero — so for a wallet with no DUST to pay it
+  // instead this is "not yet", not a failure. Worded to say so, because the old screen said
   // "That didn't go through" and pointed at the proof server.
   dust_notYetTitle: 'Not quite yet',
   dust_notYetSub: 'Nothing was spent. Your $1 needs a little longer.',
   dust_notYetReason:
-    'Registering pays its own fee from the $1 your $2 has earned since it arrived, so a new wallet has to wait a little. Ready in $3.',
+    'Registering pays its fee from the $1 your $2 has earned since it arrived, or from $1 you already hold, and neither covers it yet. Ready in $3.',
   dust_notYetNeedMore:
     'Registering pays its own fee from the $1 your $2 earns, and this balance is too small to ever cover it. Add more $2, then try again.',
   dust_paysYourFees: 'Pays your fees',

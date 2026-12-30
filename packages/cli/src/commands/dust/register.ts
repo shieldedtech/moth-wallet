@@ -70,7 +70,7 @@ export default class DustRegister extends BaseCommand {
           this.outputError(
             'WALLET_ERROR',
             'This wallet does not hold enough NIGHT to cover the registration fee, and waiting will not change that.',
-            'Registration pays its own fee from the DUST its NIGHT would already have generated; that amount is capped by how much NIGHT you hold. Fund the wallet with more NIGHT.',
+            'Registration pays its fee from the DUST its NIGHT would already have generated, capped by how much NIGHT you hold, or from DUST the wallet already has. Fund the wallet with more NIGHT.',
           );
           this.exit(1);
         }
@@ -78,7 +78,8 @@ export default class DustRegister extends BaseCommand {
           this.outputSuccess({
             status: 'not_yet',
             message:
-              `Registration pays its own fee from the DUST this NIGHT has generated since it arrived. ` +
+              `Registration pays its fee from the DUST this NIGHT has generated since it arrived, or from DUST ` +
+              `the wallet holds, and neither covers it yet. ` +
               `Ready in ${describeWait(estimate.secondsUntilAffordable)}. Re-run with --wait to block until then.`,
             feeSpecks: estimate.fee.toString(),
             availableSpecks: estimate.available.toString(),

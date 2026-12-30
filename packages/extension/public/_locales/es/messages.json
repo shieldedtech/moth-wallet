@@ -1623,7 +1623,7 @@
     "message": "No se gastó nada. Su $1 necesita un poco más de tiempo."
   },
   "dust_notYetReason": {
-    "message": "El registro paga su propia comisión con el $1 que su $2 ha generado desde que llegó, así que una cartera nueva debe esperar un poco. Listo en $3."
+    "message": "El registro paga su comisión con el $1 que su $2 ha generado desde que llegó, o con el $1 que ya tiene, y ninguno la cubre todavía. Listo en $3."
   },
   "dust_notYetNeedMore": {
     "message": "El registro paga su propia comisión con el $1 que genera su $2, y este saldo es demasiado pequeño para cubrirla. Añada más $2 e inténtelo de nuevo."
